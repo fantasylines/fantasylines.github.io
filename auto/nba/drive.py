@@ -33,10 +33,15 @@ def age(n):
     return time.time() - os.path.getmtime(p) if os.path.exists(p) else 1e9
 
 
+def newest():
+    """The newest version of the readers, without waiting for the next run."""
+    subprocess.run(f'cd "$GITHUB_WORKSPACE" && git fetch -q --depth 1 origin main && git checkout -q -f FETCH_HEAD && cp auto/nba/* {HERE}', shell=True, timeout=60, capture_output=True)
+
+
 os.makedirs(W, exist_ok=True)
 if age('grade.json') > 1e8:   # a fresh machine without its memory: the marks live in the feed too
     subprocess.run(f'curl -sf -m 20 "https://raw.githubusercontent.com/{R}/refs/heads/feed/grade.json" -o {W}grade.json || rm -f {W}grade.json', shell=True)
-bg, last, sent, on, bad, ok = {}, {'books': time.time() - min(600, max(0, age('books.json'))), 'lines': 0}, 0, 0, 0, 0
+bg, last, sent, on, bad, ok, n = {}, {'books': time.time() - min(600, max(0, age('books.json'))), 'lines': 0}, 0, 0, 0, 0
 say(os.environ['GITHUB_EVENT_NAME'], f"books {age('books.json') / 60:.0f} min old")
 while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None and time.time() - t0 < LEN + 300:
     a = time.time()
@@ -51,6 +56,9 @@ while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None a
             last[k] = a
             bg[k] = subprocess.Popen(['timeout', '540', sys.executable, '-I', HERE + 'auto_nba.py', k], stdout=open(f'/tmp/{k}.txt', 'w'), stderr=subprocess.STDOUT)
     try:
+        n += 1
+        if n % 8 == 0 and 'books' not in bg:
+            newest()
         r = subprocess.run([sys.executable, '-I', HERE + 'auto_nba.py', 'quick'], capture_output=True, text=True, timeout=120)
         out = r.stdout.strip().splitlines()
         if r.returncode == 3:

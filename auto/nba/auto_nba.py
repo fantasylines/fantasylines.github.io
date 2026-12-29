@@ -20,7 +20,7 @@ MK = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'threes': 'tpm', 'st
 KS = {'KXNBAPTS': 'pts', 'KXNBAREB': 'reb', 'KXNBAAST': 'ast', 'KXNBA3PT': 'tpm', 'KXNBASTL': 'stl', 'KXNBABLK': 'blk'}
 # spread of one game around its mean: a*m + b*m*m, fitted on 1,900 closing lines from December 2026
 PHI = {'pts': (1., .155), 'reb': (1., .06), 'ast': (1., .035), 'tpm': (1., .03), 'stl': (1., .08), 'blk': (1., .15), 'pra': (1., .10)}
-PICKEM = {'PrizePicks': .25, 'Underdog': .6, 'Betr': .6, 'Fliff': .7, 'Sleeper': .8}   # sites that don't move their price as often as their line
+PICKEM = {'PrizePicks': .25, 'OG': .4, 'Underdog': .6, 'Betr': .6, 'Fliff': .7, 'Sleeper': .8}   # sites that don't move their price as often as their line
 WM = .87   # weight of the books when at least four of them have a line (1,833 closing lines from December 2026, seed.json); the rest is shared by the projections
 
 
@@ -270,6 +270,65 @@ def injuries(now):
     return {'ok': ok, 'at': now.timestamp(), 'P': O}
 
 
+NICK = dict(zip('hawks nets celtics hornets bulls cavaliers cavs mavericks mavs nuggets pistons warriors rockets pacers clippers lakers grizzlies heat bucks timberwolves pelicans knicks thunder magic 76ers sixers suns blazers kings spurs raptors jazz wizards'.split(),
+                'ATL BKN BOS CHA CHI CLE CLE DAL DAL DEN DET GSW HOU IND LAC LAL MEM MIA MIL MIN NOP NYK OKC ORL PHI PHI PHX POR SAC SAS TOR UTA WAS'.split()))
+CITY = {'atlanta': 'ATL', 'brooklyn': 'BKN', 'boston': 'BOS', 'charlotte': 'CHA', 'chicago': 'CHI', 'cleveland': 'CLE', 'dallas': 'DAL', 'denver': 'DEN', 'detroit': 'DET', 'golden state': 'GSW', 'houston': 'HOU', 'indiana': 'IND', 'la clippers': 'LAC', 'la lakers': 'LAL',
+        'memphis': 'MEM', 'miami': 'MIA', 'milwaukee': 'MIL', 'minnesota': 'MIN', 'new orleans': 'NOP', 'new york': 'NYK', 'oklahoma city': 'OKC', 'orlando': 'ORL', 'philadelphia': 'PHI', 'phoenix': 'PHX', 'portland': 'POR', 'sacramento': 'SAC', 'san antonio': 'SAS', 'toronto': 'TOR', 'utah': 'UTA', 'washington': 'WAS'}
+
+
+def og(dates):
+    out = []
+    for d in dates:
+        r = subprocess.run(['timeout', '150', 'node', HERE + 'og.js', d], capture_output=True, text=True, env=os.environ)
+        if r.returncode:
+            raise RuntimeError('og.js: ' + r.stderr[-120:])
+        out += json.loads(r.stdout)
+    return {'at': int(time.time()), 'R': out} if out else None
+
+
+def splits():
+    """ScoresAndOdds: how the bets and how the money fall on each game. {'AWAY@HOME': [points for the home side, points for the total]}, never more than .6: big money on the side with fewer bets."""
+    t = get('https://www.scoresandodds.com/nba/consensus-picks', 30, False)
+    t = re.sub(r'<(script|style|svg)\b.*?</\1>', '', t, flags=re.S)
+    t = re.sub(r'(\| ?)+', '|', re.sub(r'\s+', ' ', html.unescape(re.sub('<[^>]+>', '|', t))))
+    O = {}
+    for a, h, b1, b2, m1, m2 in re.findall(r'\|([A-Z]{2,3}) \([+-][\d.]+\) \|% of Bets\|([A-Z]{2,3}) \([+-][\d.]+\) \|(\d+)%\|(\d+)%\|(\d+)%\|(\d+)%\|% of Money', t):
+        O[f'{a}@{h}'] = [max(-.6, min(.6, (int(m2) - int(b2)) * .03)), 0]
+        i = t.find(f'|{a} (', t.find(f'|{h} (')); j = t.find('(o', t.find(f'|{a} ('))
+        m = re.match(r'\(o[\d.]+\) \|% of Bets\|Under \|\(u[\d.]+\) \|(\d+)%\|(\d+)%\|(\d+)%\|(\d+)%', t[j:j + 160])
+        if m:
+            O[f'{a}@{h}'][1] = max(-.6, min(.6, (int(m[3]) - int(m[1])) * .03))
+    return O
+
+
+def vsin(now):
+    """VSiN's free NBA articles of the last day: a writer's own player pick moves that number 1.5%, the systems that point the same way move a side or a total by up to .6."""
+    p = get('https://vsin.com/nba/', 20, False)
+    links = sorted(set(re.findall(r'href="(?:https://vsin\.com)?(/nba/[a-z0-9-]*(?:best-bets|player-props|predictions|trends)[a-z0-9-]*/)', p)))
+    O, n = {'P': [], 'G': {}, 'read': 0}, 0
+    for l in links[:14]:
+        try:
+            t = get('https://vsin.com' + l, 15, False)
+        except Exception:
+            continue
+        w = re.search(r'article:published_time" content="([^"]+)"', t); b = re.search(r'<article\b.*?</article>', t, re.S)
+        if not w or not b or re.search(r'"isAccessibleForFree"\s*:\s*"?false', t, re.I) or dt.datetime.fromisoformat(w[1].replace('Z', '+00:00')).astimezone(ET).date() != now.date():
+            continue
+        O['read'] += 1
+        x = html.unescape(re.sub(r'<[^>]+>', '', re.sub(r'</?(?:p|h\d|li|div|br|ul)\b[^>]*>', '\n', re.sub(r'<(script|style|figure)\b.*?</\1>', '', b[0], flags=re.S))))
+        for who, way, ln, st in re.findall(r"^\s*([A-Z][\w'’.-]+(?: [A-Z][\w'’.-]+){1,3}) (Over|Under) (\d+(?:\.5)?) (Points|Rebounds|Assists|Threes|3-Pointers|Three-Pointers|Steals|Blocks)\b(?! \+)", x, re.M):
+            O['P'].append([nk(who), {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'steals': 'stl', 'blocks': 'blk'}.get(st.lower(), 'tpm'), 1 if way == 'Over' else -1])
+        for kind, side in re.findall(r'(?:Match|Matches) \((PLAY|FADE|PLAY OVER|PLAY UNDER)\): ([^\n(]{3,30}?) \(', x):
+            if kind in ('PLAY', 'FADE'):
+                c = CITY.get(side.strip().lower()) or NICK.get(side.strip().lower().split(' ')[-1])
+                if c:
+                    O['G'].setdefault(c, [0, 0])[0] += 1 if kind == 'PLAY' else -1
+            else:
+                for c in [y for y in re.findall(r'[A-Z]{3}', side) if y in CITY.values()]:
+                    O['G'].setdefault(c, [0, 0])[1] += 1 if kind == 'PLAY OVER' else -1
+    return {'at': int(time.time()), **O}
+
+
 # ---------- putting it together ----------
 REF = {'pts': 1, 'reb': 1.2, 'ast': 1.5, 'tpm': .5, 'stl': 3, 'blk': 3, 'to': -1}
 CAL0 = .975   # Sleeper's projections run a little high; how much is measured again every day on the last three weeks
@@ -332,6 +391,15 @@ def market(S, B, K, who):
                             continue
                         p = a / (a + c)
                     M.setdefault((i, g), {}).setdefault(k, {})[nm] = (p if k == 'dd' else mean(ln, p, k), ln, p)
+    o = load('og.json')
+    if time.time() - o.get('at', 0) < 3 * 3600:   # OG: only prices with a close yes and no
+        for d, home, n, k, ln, y, no in o['R']:
+            g = by.get((d, NICK.get(home)))
+            i = g and who(n, (S['G'][g]['a'], S['G'][g]['h']))
+            if i and S['G'][g]['s'] == 0 and 96 <= y + no <= 114:
+                p = y / (y + no)
+                if .2 < p < .8:
+                    M.setdefault((i, g), {}).setdefault(k, {})['OG'] = (p if k == 'dd' else mean(ln, p, k), ln, p)
     ka = {(g['d'], g['a'] + g['h']): i for i, g in S['G'].items()}
     kd = lambda s: (f"20{s[:2]}-{MON[s[2:5].title()]:02d}-{s[5:7]}", s[7:])
     L = {}
@@ -369,7 +437,8 @@ def blend(S, B, K, C, I, GR=None):
     who = index(S)
     M, L = market(S, B, K, who)
     now = time.time()
-    CA = load('cal.json')
+    CA, VP = load('cal.json'), load('vsin.json')
+    VP = VP.get('P', []) if VP.get('at', 0) > now - 20 * 3600 else []
     wg = (GR or {}).get('w') or {}
     bias = {k: e[5] / (e[4] + 600) for k, e in ((GR or {}).get('k') or {}).items() if e[4] > 200 and k in PHI}   # what the lines were off by, on average, pulled hard toward nothing
     cb = {}
@@ -433,6 +502,9 @@ def blend(S, B, K, C, I, GR=None):
                             o['l'].setdefault(g, {})[k] = [ln, round(over(m[k][0], ln, k), 3), len(mk[k])]
                         for b in mk[k]:
                             used[b] = used.get(b, 0) + 1
+                for n, k, way in VP:
+                    if n == S['P'][i][0] and g == order[0 if S['G'][order[0]]['s'] == 0 else min(len(order) - 1, sum(S['G'][q]['s'] > 0 for q in order))]:
+                        z[STATS.index(k)] *= 1 + .015 * way
                 if 'pra' in m and any(k in m for k in ('pts', 'reb', 'ast')):
                     t, x = m['pra'][0], sum(z[:3])
                     if x > 3:
@@ -458,7 +530,7 @@ def blend(S, B, K, C, I, GR=None):
 
 def totals(S, B, K):
     """{game: [away points, home points, books]} from every book's spread and total and Kalshi's ladders (live too)."""
-    O, by = {}, {(g['d'], g['h']): i for i, g in S['G'].items()}
+    O, by, SP, VS = {}, {(g['d'], g['h']): i for i, g in S['G'].items()}, load('splits.json'), load('vsin.json')
     for date, D in B.items():
         ev = {e[0]: e for e in D['events']}
         for m in ('spread', 'total'):
@@ -500,6 +572,12 @@ def totals(S, B, K):
         if k:
             n = sum(x[2] for x in k)
             R[i] = [sum(x[0] * x[2] for x in k) / n, sum(x[1] * x[2] for x in k) / n, n]
+            if g['s'] == 0:   # where the money goes against the crowd, and VSiN's systems: a few tenths of a point
+                sp, to = SP.get(f"{g['a']}@{g['h']}", [0, 0])
+                if VS.get('at', 0) > time.time() - 20 * 3600 and g['d'] == dt.datetime.fromtimestamp(VS['at'], ET).date().isoformat():
+                    a, h = VS['G'].get(g['a'], [0, 0]), VS['G'].get(g['h'], [0, 0])
+                    sp += max(-.6, min(.6, .1 * (h[0] - a[0]))); to += max(-.6, min(.6, .1 * (a[1] + h[1]) / 2))
+                R[i][0] += (to - sp) / 2; R[i][1] += (to + sp) / 2
     return R
 
 
@@ -683,6 +761,15 @@ def books(only_lines=False):
             o['mk'][m] = [r for r in old.values() if t0 - r[4] < 4 * 3600]
         print(f'{d}: {time.time() - t0:.0f} s', ', '.join(f"{m.split('/')[-1]} {n[0]}/{n[1]}" for m, n in j['n'].items()), flush=True)
     save(name, {d: v for d, v in B.items() if d >= today.isoformat()})
+    if not only_lines:
+        for n, f in (('og.json', lambda: og([d for d in (today.isoformat(), (today + dt.timedelta(days=1)).isoformat()) if any(x['d'] == d and x['s'] == 0 for x in S['G'].values())])), ('splits.json', splits), ('vsin.json', lambda: vsin(dt.datetime.now(ET)))):
+            try:
+                r = f()
+                if r:
+                    save(n, r)
+                print(n, len(r.get('R', r)) if r else 0, flush=True)
+            except Exception as e:
+                print(f'{n}: {type(e).__name__} {str(e)[:100]}', flush=True)
     return 1 if bad else 0
 
 
@@ -758,7 +845,8 @@ def run(full):
         fails.append('grade: ' + type(e).__name__)
     src = sorted(used, key=lambda b: -used[b])
     gb = sorted({b for D in B.values() for m in ('spread', 'total') for r in D['mk'].get(m, []) for x in r[3] for b in [D['books'].get(x, x)] if b != 'BettingPros Consensus'} - set(src))
-    J = {'at': int(time.time()), 'wk': S['wk'], 'src': {'books': src, 'lines': gb, 'proj': ['Sleeper'] + (['CBS Sports'] if C else []), 'inj': I.get('ok', []) + ['Sleeper']}, 'stats': STATS, 'P': P, 'G': G, 'w': (GR or {}).get('w')}
+    J = {'at': int(time.time()), 'wk': S['wk'], 'src': {'books': src, 'lines': gb, 'proj': ['Sleeper'] + (['CBS Sports'] if C else []), 'inj': I.get('ok', []) + ['Sleeper'],
+        'more': [n for n, q in (('VSiN', 'vsin.json'), ('ScoresAndOdds', 'splits.json')) if f(q) < 7200 and load(q).get('read', 1)]}, 'stats': STATS, 'P': P, 'G': G, 'w': (GR or {}).get('w')}
     old = load('nba.json')
     save('nba.json', J)
     same = {k: v for k, v in old.items() if k != 'at'} == {k: v for k, v in json.loads(json.dumps(J)).items() if k != 'at'}

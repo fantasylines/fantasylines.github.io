@@ -41,7 +41,7 @@ def newest():
 os.makedirs(W, exist_ok=True)
 if age('grade.json') > 1e8:   # a fresh machine without its memory: the marks live in the feed too
     subprocess.run(f'curl -sf -m 20 "https://raw.githubusercontent.com/{R}/refs/heads/feed/grade.json" -o {W}grade.json || rm -f {W}grade.json', shell=True)
-bg, last, sent, on, bad, ok, n = {}, {'books': time.time() - min(600, max(0, age('books.json'))), 'lines': 0}, 0, 0, 0, 0
+bg, last, sent, on, bad, ok, n = {}, {'books': time.time() - min(600, max(0, age('books.json'))), 'lines': 0}, 0, 0, 0, 0, 0
 say(os.environ['GITHUB_EVENT_NAME'], f"books {age('books.json') / 60:.0f} min old")
 while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None and time.time() - t0 < LEN + 300:
     a = time.time()

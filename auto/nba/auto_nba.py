@@ -837,7 +837,7 @@ def run(full):
         if x['s'] == 0 and g in G and 'tt' in G[g]:
             ha[g] = G[g]['tt']
     pre.update(log)
-    save('close.json', {g: v for g, v in ha.items() if g in S['G']}); save('pre.json', pre)
+    save('close.json', {g: v for g, v in ha.items() if g in S['G']}); save('pre.json', {k: v for k, v in pre.items() if k.split('|')[1] in S['G']})
     n = 0
     try:
         n = grade()

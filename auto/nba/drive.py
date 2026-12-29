@@ -78,6 +78,8 @@ while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None a
     if bad > 20:
         break
     time.sleep(max(1, (20 if on else 45) - (time.time() - a)))
+# GitHub switches a scheduled workflow off after 60 days without activity in the repository. Switching it on again in every run keeps the season going when nobody pushes
+gh('-X', 'PUT', f'repos/{R}/actions/workflows/{WF}/enable')
 if gh(f'repos/{R}/actions/workflows/{WF}/runs?per_page=10', '-q', '[.workflow_runs[]|select(.status=="pending" or .status=="queued" or .status=="waiting")]|length') in ('', '0'):
     gh('-X', 'POST', f'repos/{R}/actions/workflows/{WF}/dispatches', '-f', 'ref=main'); say('started the next one')
 sys.exit(0 if ok else 1)

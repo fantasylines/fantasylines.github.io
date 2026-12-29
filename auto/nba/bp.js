@@ -8,7 +8,8 @@ const old={},one=async(m,ix)=>{const p=await c.newPage(),O=old[m]??={};await p.r
  try{await p.waitForTimeout(ix*400);await p.goto(`https://www.bettingpros.com/nba/odds/${m}/?date=${date}`,{waitUntil:'domcontentloaded',timeout:45000});
  const j=await p.evaluate(()=>{for(const s of document.querySelectorAll('script.island-props')){const j=JSON.parse(s.textContent);if(j.offers)return {o:j.offers,t:(j.offersPagination||{}).total_items||j.offers.length,b:Object.fromEntries(j.books.map(b=>[b.id,b.name])),e:((j.events||{}).events||[]).map(e=>[e.id,e.home,e.visitor,e.scheduled,e.status])}}});if(!j)return;
  for(const o of j.o)O[o.id]=o;out.books=j.b;if(j.e.length)out.events=j.e;let last=Date.now(),n=0;
- while(Object.keys(O).length<j.t&&Date.now()-t0<MAX){await p.evaluate(()=>{const s=document.getElementById('offersIntersectionObserver');if(s){s.scrollIntoView({block:'end'});setTimeout(()=>window.scrollBy(0,-900),60)}});await p.waitForTimeout(130);const k=Object.keys(O).length;if(k!==n){n=k;last=Date.now()}else if(Date.now()-last>(n>5?9000:25000))break}
+ while(Object.keys(O).length<j.t&&Date.now()-t0<MAX){await p.evaluate(()=>{const s=document.getElementById('offersIntersectionObserver');if(s){s.scrollIntoView({block:'end'});setTimeout(()=>window.scrollBy(0,-900),60)}});await p.waitForTimeout(130);const k=Object.keys(O).length;if(k!==n){n=k;last=Date.now()}else if(Date.now()-last>45000)break}   // the page answers slower the further down it is: up to 10 s for the next five players
+
  out.n[m]=[Object.keys(O).length,j.t];out.mk[m]=Object.values(O).map(pack)}catch(e){out.n[m]=[0,0,String(e.message).split('\n')[0].slice(0,90)]}await p.close().catch(()=>{})};
 await Promise.all(mk.map(one));   // a tab that got stuck half way gets a second try on its own
 const again=mk.filter(m=>!out.n[m]||out.n[m][0]<.9*out.n[m][1]);if(again.length&&Date.now()-t0<MAX)await Promise.all(again.map(one));

@@ -4,6 +4,7 @@ import datetime as dt, json, os, shutil, subprocess, sys, time
 from zoneinfo import ZoneInfo
 W, HERE, R, WF = '/tmp/nba_pull/', os.path.dirname(os.path.abspath(__file__)) + '/', os.environ['GITHUB_REPOSITORY'], 'nba.yml'
 t0, LEN = time.time(), 50 * 60
+APP = ['https://fantasylines.github.io/?league=1443474986583994368']   # the league the gap check opens
 say = lambda *a: print(dt.datetime.now(ZoneInfo('America/New_York')).strftime('%-I:%M:%S %p'), *a, flush=True)
 
 
@@ -20,8 +21,9 @@ def push():
     shutil.rmtree(D, ignore_errors=True); os.makedirs(D)
     for n in ['nba.json'] + [f'n{k}.json' for k in range(s - 8, s + 360)]:
         os.link(W + 'nba.json', D + n)
-    if os.path.exists(W + 'grade.json'):
-        shutil.copy(W + 'grade.json', D + 'grade.json')
+    for n in ('grade.json', 'seats.json', 'hist.json', 'gaps.json'):
+        if os.path.exists(W + n):
+            shutil.copy(W + n, D + n)
     r = subprocess.run('cd /tmp/nfeed && git init -q -b feed && git add . && git -c user.name=pull -c user.email=noreply@github.com commit -q -m feed && git push -q -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" feed', shell=True, capture_output=True, text=True, timeout=120)
     if r.returncode:
         say('push failed', r.stderr.replace(os.environ.get('GH_TOKEN', '-'), '***')[-200:])
@@ -48,13 +50,15 @@ while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None a
     for k, p in list(bg.items()):
         if p.poll() is not None:
             out = open(f'/tmp/{k}.txt').read().strip()
-            if k == 'books' or p.returncode:
+            if k != 'lines' or p.returncode:
                 say(k, f'exit {p.returncode}:', out[-600:].replace('\n', ' | '))
             del bg[k]
+            if k == 'books' and a - t0 < LEN - 200:   # after every full read a phone opens the app and looks for odds that don't fit
+                bg['gaps'] = subprocess.Popen(['timeout', '170', 'node', HERE + 'gaps.js', W + 'gaps.json', *APP], stdout=open('/tmp/gaps.txt', 'w'), stderr=subprocess.STDOUT)
     for k, gap in (('books', 600), ('lines', 90)):
-        if k not in bg and a - last[k] >= gap - 1 and (k == 'books' or on) and a - t0 < LEN - 240:
+        if k not in bg and a - last[k] >= gap - 1 and (k == 'books' or on) and a - t0 < LEN - 300:
             last[k] = a
-            bg[k] = subprocess.Popen(['timeout', '540', sys.executable, '-I', HERE + 'auto_nba.py', k], stdout=open(f'/tmp/{k}.txt', 'w'), stderr=subprocess.STDOUT)
+            bg[k] = subprocess.Popen(['timeout', '600', sys.executable, '-I', HERE + 'auto_nba.py', k], stdout=open(f'/tmp/{k}.txt', 'w'), stderr=subprocess.STDOUT)
     try:
         n += 1
         if n % 8 == 0 and 'books' not in bg:
@@ -71,8 +75,10 @@ while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None a
             if out[-1] == 'new' or time.time() - sent > 300:
                 if push():
                     sent, ok = time.time(), ok + 1
+            if ok == 1 and len(out) > 2:
+                say(out[-3][:1500])
             if ok <= 2 or 'FAILED' in out[-2] or 'graded 0' not in out[-2] or int(a - t0) % 300 < 22:
-                say(f'{time.time() - a:.0f} s,', ' | '.join(out)[-420:])
+                say(f'{time.time() - a:.0f} s,', ' | '.join(out[-2:])[-420:])
     except Exception as e:
         bad += 1; say('look failed', type(e).__name__, str(e)[:120])
     if bad > 20:

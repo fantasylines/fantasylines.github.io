@@ -13,6 +13,11 @@ import concurrent.futures as cf, datetime as dt, gzip, html, json, math, os, re,
 from zoneinfo import ZoneInfo
 W = os.environ.get('NBA_W', '/tmp/nba_pull/')
 HERE = os.path.dirname(os.path.abspath(__file__)) + '/'
+sys.path.insert(0, HERE)
+try:
+    import pricers as PZ   # the twenty pricing seats; without them the blend goes on alone
+except Exception as e:
+    PZ = None; print('pricers:', type(e).__name__, str(e)[:100])
 ET = ZoneInfo('America/New_York')
 SL, KA = 'https://api.sleeper.app/', 'https://api.elections.kalshi.com/trade-api/v2/'
 STATS = ('pts', 'reb', 'ast', 'tpm', 'stl', 'blk', 'to', 'dd')
@@ -164,7 +169,7 @@ def cbs(wk):
     return O
 
 
-BOOKMAX = '200000'
+BOOKMAX = '170000'
 
 
 def bp(date, markets, ms=BOOKMAX):
@@ -172,6 +177,29 @@ def bp(date, markets, ms=BOOKMAX):
     if r.returncode:
         raise RuntimeError('bp.js: ' + r.stderr[-120:])
     return json.loads(r.stdout)
+
+
+SK = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'threes_made': 'tpm', 'steals': 'stl', 'blocks': 'blk', 'pts_reb_ast': 'pra', 'double_double': 'dd'}
+
+
+def sleeper_lines():
+    """Sleeper's own lines, read again with every look: {'L': {player|game: {stat: [mean, line, chance]}}, 'H': the last quarter of an hour [[time, {player|game|stat: mean}]]}"""
+    L, now = {}, int(time.time())
+    for x in get(f'{SL}lines/available?sports[]=nba&t={now // 20}', 12):
+        k = SK.get(x.get('wager_type'))
+        if not k or x.get('line_type') != 'normal' or x.get('season_type') != 'regular':
+            continue
+        o = {y['outcome']: y for y in x.get('options') or []}
+        try:
+            ln, a, b = float(o['over']['outcome_value']), 1 / float(o['over']['payout_multiplier']), 1 / float(o['under']['payout_multiplier'])
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            continue
+        q = a / (a + b)
+        L.setdefault(f"{x['subject_id']}|{x['game_id']}", {})[k] = [round(q if k == 'dd' else mean(ln, q, k), 3), ln, round(q, 4)]
+    H = [h for h in load('sl.json').get('H', []) if h[0] > now - 1500]
+    if L and (not H or now - H[-1][0] > 110):
+        H.append([now, {f'{i}|{k}': v[0] for i, d in L.items() for k, v in d.items()}])
+    return {'at': now, 'L': L, 'H': H} if L else None
 
 
 def kalshi(series):
@@ -391,6 +419,28 @@ def market(S, B, K, who):
                             continue
                         p = a / (a + c)
                     M.setdefault((i, g), {}).setdefault(k, {})[nm] = (p if k == 'dd' else mean(ln, p, k), ln, p)
+    # Sleeper's own line is minutes newer than the books' pages: it replaces the old one, and the books follow half of what it did since they were read
+    q = load('sl.json')
+    if time.time() - q.get('at', 0) < 600:
+        when = {}
+        for D in B.values():
+            for m, rows in D['mk'].items():
+                for r in rows:
+                    when[nk(r[0]), MK.get(m.split('/')[-1])] = r[4]
+        for key, d in q['L'].items():
+            i, g = key.split('|')
+            if g not in S['G'] or S['G'][g]['s'] or i not in S['P']:
+                continue
+            for k, v in d.items():
+                x = M.setdefault((i, g), {}).setdefault(k, {})
+                at = when.get((S['P'][i][0], k), 0)
+                old = next((h[1].get(f'{key}|{k}') for h in reversed(q['H']) if h[0] <= at + 60), None)
+                if old and k != 'dd' and abs(v[0] / old - 1) > .01:
+                    f = 1 + .5 * (max(.7, min(1.4, v[0] / old)) - 1)
+                    for b in x:
+                        if b not in ('Kalshi', 'Sleeper'):
+                            x[b] = (x[b][0] * f, x[b][1], x[b][2])
+                x['Sleeper'] = tuple(v)
     o = load('og.json')
     if time.time() - o.get('at', 0) < 3 * 3600:   # OG: only prices with a close yes and no
         for d, home, n, k, ln, y, no in o['R']:
@@ -433,7 +483,22 @@ def agree(d, k):
 KEEP = .5    # how much of the books' disagreement with the projections holds for his next games (measured on 735 pairs of games: .47 to .49)
 
 
-def blend(S, B, K, C, I, GR=None):
+def season(S, fin):
+    """Every finished game of the season for the own-call seats (rows.json): a week is read again only while it can still change."""
+    R = load('rows.json')
+    if R.get('y') != S['y']:
+        R = {'y': S['y'], 'W': {}}
+    if R.get('n') != [S['wk'], fin]:
+        need = [w for w in range(1, S['wk'] + 1) if str(w) not in R['W'] or w >= S['wk'] - 1]
+        with cf.ThreadPoolExecutor(4) as ex:
+            for w, L in zip(need, ex.map(lambda w: get(f"{SL}stats/nba/{S['y']}/{w}?season_type=regular", 40), need)):
+                R['W'][str(w)] = PZ.rows(L)
+        R['n'] = [S['wk'], fin]; save('rows.json', R)
+        save('form.json', PZ.form([r for L in R['W'].values() for r in L]))
+    return load('form.json')
+
+
+def blend(S, B, K, C, I, GR=None, F=None, own=None):
     who = index(S)
     M, L = market(S, B, K, who)
     now = time.time()
@@ -448,6 +513,8 @@ def blend(S, B, K, C, I, GR=None):
             if i:
                 cb.setdefault(i, {})[w] = v
     P, used, log = {}, {}, {}
+    Z = PZ and PZ.Board(PZ.weights(GR))
+    plain, own = {}, {} if own is None else own
     # his own base: Sleeper's projection for that game, leaned toward CBS's for the week
     base = {}
     for i, pr in S['pr'].items():
@@ -463,8 +530,20 @@ def blend(S, B, K, C, I, GR=None):
                 a = s[j] * f * (CA.get('k') or {}).get(k, 1)
                 if v and v[j] is not None and s[0] >= 4:
                     y = max(.6 * a, min(1.5 * a + .3, v[j]))
+                    if Z and Z.group(k):
+                        Z.see(f'{Z.group(k)}: projections', y != v[j])
                     a = a * (1 - wg.get('cbs', .2)) + y * wg.get('cbs', .2)
                 z.append(a)
+            plain.setdefault(i, {})[g] = z
+            if Z and F:   # the own-call seats and the double-double seat
+                x = PZ.call(F, Z.W, i, S['G'][g]['h' if S['P'][i][1] == S['G'][g]['a'] else 'a'], z[:7])
+                if x:
+                    if S['G'][g]['s'] == 0:
+                        own[f'{i}|{g}'] = x[2]
+                        for n, ks in PZ.GROUP:
+                            Z.see(f'{n}: own call', any(abs(x[0][j] - z[j]) >= .1 for j, k in enumerate(STATS) if k in ks))
+                    plain[i][g] = x[1] + [PZ.dd(x[1], z[7])]; z = x[0] + [PZ.dd(x[0], z[7])]
+                    Z.see('double-doubles', abs(z[7] - s[7]) >= .02)
             base.setdefault(i, {})[g] = z
     # team totals: what the game lines say a team scores, next to what its projections add up to
     tt = totals(S, B, K)
@@ -477,6 +556,13 @@ def blend(S, B, K, C, I, GR=None):
     R = [tt[g][S['G'][g]['h'] == t] / v for (g, t), v in summ.items() if v > 60]
     mid = sorted(R)[len(R) // 2] if R else 1
     lift = {(g, t): max(.9, min(1.1, (tt[g][S['G'][g]['h'] == t] / v / mid) ** .5)) for (g, t), v in summ.items() if v > 60}
+    if Z:
+        for (g, t), v in sorted(summ.items()):
+            Z.see('team totals', abs(lift.get((g, t), 1) - 1) >= .01)
+            m = sum(F['P'][i][1] * chance(S, I, i, S['G'][g])[0] for i, d in base.items() if g in d and S['P'][i][1] == t and i in F['P']) if F and S['G'][g]['s'] == 0 else 0
+            Z.see('team minutes')
+            if m and (m < 170 or m > 300):
+                Z.flag(f'{t}: the minutes of everyone expected to play come to {m:.0f} of 240')
     for i, d in base.items():
         o = {'g': {}, 'l': {}}
         ra = {}
@@ -488,6 +574,9 @@ def blend(S, B, K, C, I, GR=None):
                 z[j] *= up ** e
             if S['G'][g]['s'] == 0 and mk:
                 raw = {k: agree(x, k) for k, x in mk.items()}
+                if Z:
+                    for k, x in mk.items():
+                        PZ.books(Z, k, x, raw[k][0], z)
                 m = {k: (max(.02, v + bias.get(k, 0) * math.sqrt(PHI[k][0] * v + PHI[k][1] * v * v)) if k in bias else v, w) for k, (v, w) in raw.items()}
                 for j, k in enumerate(STATS):
                     if k in m:
@@ -516,15 +605,21 @@ def blend(S, B, K, C, I, GR=None):
         # games nobody has a line for yet: the projection, moved by half of what the books say about him now
         nx = next((g for g in order if S['G'][g]['s'] == 0 and g not in o['g']), order[-1])
         s = S['pr'][i][nx]
-        o['r'] = [round(d[nx][j] / s[j] * (1 + KEEP * (max(.6, min(1.6, ra.get(j, 1))) - 1)), 3) if s[j] > .05 else 1 for j in range(len(STATS))]
+        o['r'] = [round(plain[i][nx][j] / s[j] * (1 + KEEP * (max(.6, min(1.6, ra.get(j, 1))) - 1)), 3) if s[j] > .05 else 1 for j in range(len(STATS))]
         up = [g for g in order if S['G'][g]['s'] == 0]
         if up:
             c = [chance(S, I, i, S['G'][g], M.get((i, g))) for g in up[:6]]
             if min(x[0] for x in c) < .945 or max(x[0] for x in c) > .955:
                 o['i'] = [{g: x[0] for g, x in zip(up, c)}, c[0][1], c[0][2]]
+            if Z:
+                Z.see('injuries', 'i' in o)
+        if Z:
+            PZ.audit(Z, i, S['P'][i][5], o)
         P[i] = {k: v for k, v in o.items() if v}
     G = {g: {'tt': [round(x, 1) for x in tt[g][:2]], 'n': tt[g][2]} for g in tt}
     live(S, L, P, G, tt)
+    if Z:
+        save('seats.json', Z.out())
     return P, G, used, log
 
 
@@ -635,6 +730,45 @@ def chance(S, I, i, g, mk=None):
     return round(max(0, min(.97, p)), 2), why, src
 
 
+SKIP = re.compile(r'^(q\d|h\d|ot|pts_|pos_|rank|min|plus|gp|gs|reb_ast|blk_stl)')
+
+
+def history(S, on, box):
+    """The week's games as they went, a look every five minutes, so the odds graph fills in with nobody watching (hist.json).
+    E: [time, {game: [share left, {player: [stat number, value, ...]}]}], only what changed since the look before."""
+    H, now = load('hist.json'), int(time.time())
+    if H.get('wk') != S['wk']:
+        H = {'wk': S['wk'], 'K': [], 'E': []}
+    if not box or H['E'] and now - H['E'][-1][0] < 290:
+        return
+    last = {}
+    for r in sorted(load('rows.json').get('W', {}).get(str(S['wk']), []), key=lambda r: r[1]):
+        last[r[0]] = (r[4], r[5], r[6])   # his newest finished game: until he does something tonight, the sheet still shows that one
+    seen = {}
+    for _, G in H['E']:
+        for g, (_, P) in G.items():
+            for i, v in P.items():
+                seen.setdefault((g, i), {}).update(zip(v[::2], v[1::2]))
+    side, K, out = {}, {k: j for j, k in enumerate(H['K'])}, {}
+    for g, x in on.items():
+        side[x['a']] = side[x['h']] = g
+        out[g] = [x['l'], {}]
+    for i, b in box.items():
+        g = i in S['P'] and side.get(S['P'][i][1])
+        if not g or not b.get('sp') or last.get(i) == (round(b['sp'] / 60, 1), b.get('pts') or 0, b.get('reb') or 0):
+            continue
+        d = []
+        for k, v in b.items():
+            if SKIP.match(k) or not isinstance(v, (int, float)):
+                continue
+            j = K.setdefault(k, len(K))
+            if (seen.get((g, i)) or {}).get(j, 0) != v:
+                d += [j, round(v, 1) if v % 1 else int(v)]
+        if d:
+            out[g][1][i] = d
+    H['K'] = list(K); H['E'].append([now, out]); save('hist.json', H)
+
+
 def live(S, L, P, G, tt):
     """During games: what Kalshi's traders expect a player still to add, stat by stat, and each team's pace against the closing number."""
     on = {g: x for g, x in S['G'].items() if x['s'] == 1}
@@ -644,6 +778,10 @@ def live(S, L, P, G, tt):
         box = get(f"{SL}v1/stats/nba/regular/{S['y']}/{S['wk']}?t={int(time.time())}")
     except Exception:
         box = {}
+    try:
+        history(S, on, box)
+    except Exception as e:
+        print('history:', type(e).__name__, str(e)[:80])
     ha = load('close.json', {})
     for g, x in on.items():
         o = G.setdefault(g, {}); o['lv'] = x['l']
@@ -685,17 +823,23 @@ def weigh(GR):
 
 def grade():
     """After a game: how far each source was from what happened. The weights follow, slowly, from the ones the December test gave."""
-    A, GR = load('pre.json'), seed()
+    A, GR, OC = load('pre.json'), seed(), load('own.json')
     S = load('sleeper.json')
     fin = {g for g, x in S.get('G', {}).items() if x['s'] == 2}
     todo = [k for k in A if k.split('|')[1] in fin]
-    if not todo:
+    own = [k for k in OC if k.split('|')[1] in fin]
+    if not todo and not own:
         return 0
     st = {}
     for w in {S['wk'], S['wk'] - 1}:
         for x in get(f"{SL}stats/nba/{S['y']}/{w}?season_type=regular"):
             st[f"{x['player_id']}|{x['game_id']}"] = x.get('stats') or {}
     n = 0
+    for key in own:
+        s = st.get(key)
+        if PZ and s and s.get('sp'):
+            PZ.mark(GR, OC[key], s); n += 1
+        del OC[key]
     for key in todo:
         s = st.get(key)
         if s and s.get('sp'):
@@ -717,7 +861,7 @@ def grade():
         GR['n'] += n
         weigh(GR)
         GR['at'] = int(time.time())
-    save('pre.json', A); save('grade.json', GR)
+    save('pre.json', A); save('own.json', OC); save('grade.json', GR)
     return n
 
 
@@ -814,15 +958,24 @@ def run(full):
     B = lines()
     f = lambda n: t0 - os.path.getmtime(W + n) if os.path.exists(W + n) else 1e9
     I = load('inj.json'); C = load('cbs.json'); K = load('kalshi.json')
-    with cf.ThreadPoolExecutor(3) as ex:
+    with cf.ThreadPoolExecutor(4) as ex:
         a = ex.submit(tryit, 'inj.json', lambda: injuries(now), I) if f('inj.json') > 40 else None
         b = ex.submit(tryit, 'cbs.json', lambda: cbs(S['wk']), C) if f('cbs.json') > 3000 else None
         c = ex.submit(tryit, 'kalshi.json', lambda: kalshi([*KS, 'KXNBATEAMTOTAL']), K) if on or f('kalshi.json') > 100 else None
+        d = ex.submit(tryit, 'sl.json', sleeper_lines, None) if f('sl.json') > 25 else None
         if f('cal.json') > 80000:
             tryit('cal.json', lambda: calibrate(S), None)
         I = a.result() if a else I; C = b.result() if b else C; K = c.result() if c else K
+        if d:
+            d.result()
     GR = seed()
-    P, G, used, log = blend(S, B, K, C, I, GR)
+    F, own = None, {}
+    if PZ:
+        try:
+            F = season(S, fin)
+        except Exception as e:
+            F = load('form.json') or None; fails.append(f'season: {type(e).__name__} {str(e)[:70]}')
+    P, G, used, log = blend(S, B, K, C, I, GR, F, own)
     gc = {k: v for k, v in load('gclose.json').items() if k.split('|')[1] in S['G']}   # what everybody was expected to do when his game started: stays for the rest of the week
     for i, p in P.items():
         for g, z in p.get('g', {}).items():
@@ -837,6 +990,8 @@ def run(full):
         if x['s'] == 0 and g in G and 'tt' in G[g]:
             ha[g] = G[g]['tt']
     pre.update(log)
+    oc = load('own.json'); oc.update(own)
+    save('own.json', {k: v for k, v in oc.items() if k.split('|')[1] in S['G']})
     save('close.json', {g: v for g, v in ha.items() if g in S['G']}); save('pre.json', {k: v for k, v in pre.items() if k.split('|')[1] in S['G']})
     n = 0
     try:
@@ -847,6 +1002,9 @@ def run(full):
     gb = sorted({b for D in B.values() for m in ('spread', 'total') for r in D['mk'].get(m, []) for x in r[3] for b in [D['books'].get(x, x)] if b != 'BettingPros Consensus'} - set(src))
     J = {'at': int(time.time()), 'wk': S['wk'], 'src': {'books': src, 'lines': gb, 'proj': ['Sleeper'] + (['CBS Sports'] if C else []), 'inj': I.get('ok', []) + ['Sleeper'],
         'more': [n for n, q in (('VSiN', 'vsin.json'), ('ScoresAndOdds', 'splits.json')) if f(q) < 7200 and load(q).get('read', 1)]}, 'stats': STATS, 'P': P, 'G': G, 'w': (GR or {}).get('w')}
+    z = load('seats.json')
+    if PZ and time.time() - z.get('at', 0) < 60:
+        print(f"{len(z['seats'])} pricers: " + ', '.join(f'{a} {c}/{b}' for a, b, c in z['seats']) + ''.join(' | ' + t for t in z['flags'][:6]))
     old = load('nba.json')
     save('nba.json', J)
     same = {k: v for k, v in old.items() if k != 'at'} == {k: v for k, v in json.loads(json.dumps(J)).items() if k != 'at'}

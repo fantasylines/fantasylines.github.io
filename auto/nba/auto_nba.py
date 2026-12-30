@@ -19,13 +19,21 @@ try:
 except Exception as e:
     PZ = None; print('pricers:', type(e).__name__, str(e)[:100])
 import injury as IJ   # what an injury note is worth, and how to read them
+import g_injury as GI   # what each mark (reason, games missed, second night ...) adds, learned every night
+try:
+    import g_props as GP   # the numbers of the props side that grade themselves
+except Exception as e:
+    GP = None; print('g_props:', type(e).__name__, str(e)[:100])
+TN = {}   # tune.json: every number the graders (g_*.py) have in use
+tn = lambda k, d: TN.get(k, d)
 ET = ZoneInfo('America/New_York')
 SL, KA = 'https://api.sleeper.app/', 'https://api.elections.kalshi.com/trade-api/v2/'
 STATS = ('pts', 'reb', 'ast', 'tpm', 'stl', 'blk', 'to', 'dd')
 MK = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'threes': 'tpm', 'steals': 'stl', 'blocks': 'blk', 'points-assists-rebounds': 'pra', 'double-double': 'dd'}
 KS = {'KXNBAPTS': 'pts', 'KXNBAREB': 'reb', 'KXNBAAST': 'ast', 'KXNBA3PT': 'tpm', 'KXNBASTL': 'stl', 'KXNBABLK': 'blk'}
 # spread of one game around its mean: a*m + b*m*m, fitted on 1,900 closing lines from December 2026
-PHI = {'pts': (1., .155), 'reb': (1., .06), 'ast': (1., .035), 'tpm': (1., .03), 'stl': (1., .08), 'blk': (1., .15), 'pra': (1., .10)}
+PHI = {'pts': (1., .155), 'reb': (1., .06), 'ast': (1., .035), 'tpm': (1., .03), 'stl': (1., .08), 'blk': (1., .15), 'pra': (1., .10),
+       'pts*': (3.47, 0.), 'reb*': (1.42, 0.), 'ast*': (1.17, 0.), 'tpm*': (1.07, .057), 'stl*': (1.28, 0.), 'blk*': (1.07, 0.)}   # with a star: what is left of a running game
 PICKEM = {'PrizePicks': .25, 'OG': .4, 'Underdog': .6, 'Betr': .6, 'Fliff': .7, 'Sleeper': .8}   # sites that don't move their price as often as their line
 WM = .87   # weight of the books when at least four of them have a line (1,833 closing lines from December 2026, seed.json); the rest is shared by the projections
 
@@ -45,6 +53,11 @@ def nk(s):
     return ' '.join(w for w in re.sub(r'[^a-z ]', '', s).split() if w not in ('jr', 'sr', 'ii', 'iii', 'iv'))
 
 
+def first_():
+    """What the backtests of 12/30/2026 found, until the graders have written their own tune.json."""
+    return json.load(open(os.path.dirname(os.path.abspath(__file__)) + '/tune_start.json'))
+
+
 def load(n, d=None):
     try:
         return json.load(open(W + n))
@@ -58,10 +71,20 @@ def save(n, o):
 
 
 # ---------- numbers ----------
+def var(m, k):
+    """How far one game lands from its mean, squared: a*m + b*m*m, plus a fixed part c for whoever has at least H of it (learned every night, g_props.py)."""
+    a, b = PHI[k]
+    c = tn(f'phi_{k}_c', 0.)
+    a, b = tn(f'phi_{k}_a', a), tn(f'phi_{k}_b', b)
+    return a * m + b * m * m + (c * min(1., m / GP.H[k]) if c and GP else 0.)
+
+
+bw = lambda b: tn('bk_' + b, PICKEM.get(b, 1.))   # weight of a book
+
+
 def over(m, line, k, rest=None):
     """P(more than `line`) with mean m; rest = share of the game still to come (live)."""
-    a, b = PHI[k]
-    v = a * m + b * m * m
+    v = var(m, k)
     if k in ('pts', 'pra') and m > 7:
         return .5 * math.erfc((math.floor(line) + .5 - m) / math.sqrt(2 * v))
     if v > m * 1.001:
@@ -133,7 +156,7 @@ def games(J, L):
             c = float(c[0]) + (float(c[1]) / 60 if len(c) > 1 else 0)
         except ValueError:
             c = 6
-        left = [1, .04 if q > 4 else max(.02, ((4 - max(q, 1)) * 12 + c) / 48), 0][s]
+        left = [1, max(.005, c / 48) if q > 4 else max(.02, ((4 - max(q, 1)) * 12 + c) / 48), 0][s]
         J['G'][x['game_id']] = {'t': x['start_time'] / 1000, 'd': x['date'], 's': s, 'l': round(left, 3), 'a': m['away_team']['team'], 'h': m['home_team']['team'], 'sc': [m['away_team'].get('points') or 0, m['home_team'].get('points') or 0]}
 
 
@@ -559,7 +582,7 @@ def market(S, B, K, who):
                 e = ev.get(e)
                 g = e and (by.get((date, e[1])) or by.get((date, e[2])))
                 i = g and who(n, (e[1], e[2]))
-                if not i or S['G'][g]['s'] or time.time() - at > 3 * 3600:
+                if not i or S['G'][g]['s'] or time.time() - at > tn('age', 3) * 3600:
                     continue
                 for b, (ln, o, u, l2, _) in bk.items():
                     nm = D['books'].get(b, b)
@@ -592,7 +615,7 @@ def market(S, B, K, who):
                 at = when.get((S['P'][i][0], k), 0)
                 old = next((h[1].get(f'{key}|{k}') for h in reversed(q['H']) if h[0] <= at + 60), None)
                 if old and k != 'dd' and abs(v[0] / old - 1) > .01:
-                    f = 1 + .5 * (max(.7, min(1.4, v[0] / old)) - 1)
+                    f = 1 + tn('follow', .5) * (max(.7, min(1.4, v[0] / old)) - 1)
                     for b in x:
                         if b not in ('Kalshi', 'Sleeper'):
                             x[b] = (x[b][0] * f, x[b][1], x[b][2])
@@ -627,7 +650,7 @@ def market(S, B, K, who):
 
 def agree(d, k):
     """The books' number: a weighted middle, with the odd one out pulled in."""
-    v = [(m, PICKEM.get(b, 1.)) for b, (m, _, _) in d.items()]
+    v = [(m, bw(b)) for b, (m, _, _) in d.items()]
     c = sum(m * w for m, w in v) / sum(w for _, w in v)
     if len(v) > 3:
         lim = max(.12, .09 * c)
@@ -733,16 +756,18 @@ def blend(S, B, K, C, I, GR=None, F=None, own=None):
                 if Z:
                     for k, x in mk.items():
                         PZ.books(Z, k, x, raw[k][0], z)
-                m = {k: (max(.02, v + bias.get(k, 0) * math.sqrt(PHI[k][0] * v + PHI[k][1] * v * v)) if k in bias else v, w) for k, (v, w) in raw.items()}
+                m = {k: (max(.02, v + bias.get(k, 0) * math.sqrt(var(v, k))) if k in bias else GP.tilt(v, tn('dd_slope', 1.)) if k == 'dd' and GP and tn('dd_slope', 1.) != 1 else v, w) for k, (v, w) in raw.items()}
                 for j, k in enumerate(STATS):
                     if k in m:
-                        w = wg.get('m', WM) * (min(1, m[k][1] / 3.5) ** .6) * (1 if k != 'dd' else .8)
+                        w = (tn('wm', WM) if tn('wm', WM) != WM else wg.get('m', WM)) * (min(1, m[k][1] / 3.5) ** tn('few', .6)) * (1 if k != 'dd' else .8)
                         q = w * m[k][0] + (1 - w) * z[j]
-                        log.setdefault(f'{i}|{g}', {})[k] = [round(q, 3), round(raw[k][0], 3), round(s[j], 3), round((cb.get(i, {}).get(str(S['wk'] + 1)) or [0] * 8)[j] or 0, 3), {b: round(x[0], 2) for b, x in mk[k].items()}]
+                        if tn('lvl_' + k, 0):
+                            q = max(.02, q + tn('lvl_' + k, 0) * math.sqrt(var(q, k)))
+                        log.setdefault(f'{i}|{g}', {})[k] = [round(q, 3), round(raw[k][0], 3), round(s[j], 3), round((cb.get(i, {}).get(str(S['wk'] + 1)) or [0] * 8)[j] or 0, 3), {b: round(x[0], 2) for b, x in mk[k].items()}, round(z[j], 3)]
                         if z[j] > .15 and k != 'dd':
                             ra.setdefault(j, q / z[j])
                         z[j] = q
-                        ln = max(set(x[1] for x in mk[k].values()), key=lambda y: (sum(PICKEM.get(b, 1.) for b, x in mk[k].items() if x[1] == y), -y))
+                        ln = max(set(x[1] for x in mk[k].values()), key=lambda y: (sum(bw(b) for b, x in mk[k].items() if x[1] == y), -y))
                         if k != 'dd':
                             o['l'].setdefault(g, {})[k] = [ln, round(over(m[k][0], ln, k), 3), len(mk[k])]
                         for b in mk[k]:
@@ -755,18 +780,22 @@ def blend(S, B, K, C, I, GR=None, F=None, own=None):
                     if x > 3:
                         f = max(.9, min(1.1, 1 + .3 * (t / x - 1)))
                         z[:3] = [y * f for y in z[:3]]
+                if GP and tn('dd_own', 0):   # what his own points, rebounds and assists say about a double-double, next to the books' price
+                    z[7] = (1 - tn('dd_own', 0)) * z[7] + tn('dd_own', 0) * GP.dd3(z, {**GP.TODAY, **TN})
                 o['g'][g] = [round(y, 2) if y >= 1 else round(y, 3) for y in z]
             elif S['G'][g]['s'] == 0 and (up != 1 or S['G'][g]['t'] - now < 3600):
                 o['g'][g] = [round(y, 2) if y >= 1 else round(y, 3) for y in z]
         # games nobody has a line for yet: the projection, moved by half of what the books say about him now
         nx = next((g for g in order if S['G'][g]['s'] == 0 and g not in o['g']), order[-1])
         s = S['pr'][i][nx]
-        o['r'] = [round(plain[i][nx][j] / s[j] * (1 + KEEP * (max(.6, min(1.6, ra.get(j, 1))) - 1)), 3) if s[j] > .05 else 1 for j in range(len(STATS))]
+        o['r'] = [round(plain[i][nx][j] / s[j] * (1 + tn('keep', KEEP) * (max(.6, min(1.6, ra.get(j, 1))) - 1)), 3) if s[j] > .05 else 1 for j in range(len(STATS))]
         up = [g for g in order if S['G'][g]['s'] == 0]
         if up:
             c = [chance(S, I, i, S['G'][g], M.get((i, up[0]))) for g in up[:6]]
-            if S['_ch'][i][2] or c[0][0] < .9:   # nobody says anything about him: healthy, the app's own .95
-                o['i'] = [{g: x[0] for g, x in zip(up, c)}, c[0][1], c[0][2]]
+            gs = S.setdefault('_gs', {}).setdefault(S['P'][i][1], [g for _, g in sorted((x['t'], g) for g, x in S['G'].items() if x['s'] == 0 and S['P'][i][1] in (x['a'], x['h']))][:6])
+            o['c'] = [round(100 * chance(S, I, i, S['G'][g], M.get((i, up[0])))[0]) for g in gs]   # in 100, for his team's next games in order (gs)
+            if S['_ch'][i][2] or c[0][0] < .9 and (c[0][1] or c[0][2]):   # nobody says anything about him: healthy, the app's own .95
+                o['i'] = [{g: x[0] for g, x in zip(up, c)}, c[0][1], c[0][2], S['_ch'][i][2]]
             if Z:
                 Z.see('injuries', 'i' in o)
         if Z:
@@ -884,6 +913,8 @@ def chance(S, I, i, g, mk=None):
                     if k == 'bench':
                         P, k = [q] + list(IJ.GONE[2][1:])[:len(P) - 1], 'sat'
                     P[0] = q if q < .1 else (q + P[0]) / 2
+        if P and S.get('tune'):   # the marks: S['tune'] = the numbers in use, nothing in it = the numbers of 12/29
+            P = GI.better(S, I, i, k, P, load, now)
         C[i] = [t for t, _ in ups], P, k, back, why, src
     T, P, k, back, why, src = C[i]
     if g['t'] not in T:
@@ -899,7 +930,7 @@ def chance(S, I, i, g, mk=None):
             p, ret = (p + min(.8, .5 + .1 * (dt.date.fromisoformat(d) - dt.date.fromisoformat(back)).days)) / 2, True
     if n == 0 and k in ('sat', 'bench') and max((len(v) for v in (mk or {}).values()), default=0) >= 3:
         p = max(p, .65)   # 45 men who had sat and whom no report explains: with a line up 64 in 100 played, without one 37. For the questionable (391) and the doubtful (13) a line says nothing, books put it up anyway
-    if n:
+    if n and not S.get('tune'):
         p = min(.95, p * 1.03)   # the app counts on .95 from a healthy man's later games where it is .92, so everybody else's go up as much
     return round(max(0, min(.99, p)), 2), why, src
 
@@ -1006,13 +1037,13 @@ def live(S, L, P, G, tt):
             f = []
             for z in (0, 1):
                 rest = tt[g][z] - x['sc'][z]
-                f.append(round(max(.75, min(1.25, rest / max(1, c[z] * x['l']))) ** .6, 3))
+                f.append(round(max(.75, min(1.25, rest / max(1, c[z] * x['l']))) ** tn('lv_f', .6), 3))
             o['f'] = f
     for (i, g), d in L.items():
         if g in on and i in P and i in box:
             r = {}
             for k, rows in d.items():
-                z = ladder(rows, k, box[i].get(k) or 0)
+                z = ladder(rows, k + '*', box[i].get(k) or 0)
                 if z:
                     r[k] = round(z[0], 2)
             if r:
@@ -1059,7 +1090,7 @@ def grade():
     for key in todo:
         s = st.get(key)
         if s and s.get('sp'):
-            for k, (q, m, sl, c, bk) in A[key].items():
+            for k, (q, m, sl, c, bk, *_) in A[key].items():
                 a = s.get(k, 0) or 0
                 sd2 = max(.3, PHI.get(k, (1, 0))[0] * m + PHI.get(k, (1, 0))[1] * m * m)
                 e = GR['k'].setdefault(k, [0] * 6)
@@ -1133,7 +1164,47 @@ def books(only_lines=False):
     return 1 if bad else 0
 
 
+GRADERS = ('props', 'injury', 'live', 'locks', 'match')
+
+
+def graders():
+    """Marks everything the app has said against what happened and moves its numbers (g_*.py, one grader per kind of number). Runs next to the reader, every ten minutes."""
+    T, now = load('tune.json') or first_(), time.time(); at, last = T.setdefault('due', {}), T.setdefault('last', {})
+    T.setdefault('v', {}); T.setdefault('by', {})
+    S = load('sleeper.json')
+    if not S:
+        return
+    S['tune'] = T['v']
+
+    class Ctx:
+        W, get, load, save, now, S, tune = globals()['W'], staticmethod(get), staticmethod(load), staticmethod(save), time.time(), None, None
+    c = Ctx(); c.S, c.tune = S, dict(T['v'])
+    for n in GRADERS:
+        if now < at.get(n, 0):
+            continue
+        t = time.time(); c.now = t
+        try:
+            g = importlib.import_module('g_' + n)
+            v, say = g.run(c)
+            v = {k: x for k, x in v.items() if x is not None}
+            for k, x in v.items():   # never outside what the grader itself allows
+                q = g.KEYS.get(k)
+                if q and isinstance(x, (int, float)) and isinstance(q[1], (int, float)):
+                    v[k] = max(q[1], min(q[2], x))
+            T['by'][n] = v; at[n] = now + g.EVERY - 30; last[n] = [int(t), str(say)[:400]]
+        except Exception as e:
+            at[n] = now + 1500; last[n] = [int(t), f'FAILED {type(e).__name__} {str(e)[:160]}']
+        print(f'{time.time() - t:.0f} s', n, last[n][1][:300])
+    old = T['v']; T['v'] = {k: x for n in GRADERS for k, x in T['by'].get(n, {}).items()}; T['at'] = int(now)
+    ch = {k: x for k, x in T['v'].items() if old.get(k) != x}
+    if ch and old:
+        T['log'] = (T.get('log') or [])[-60:] + [[int(now), {k: [old.get(k), x] for k, x in ch.items() if isinstance(x, (int, float))}]]
+    save('tune.json', T)
+
+
 def run(full):
+    global TN
+    TN = (load('tune.json') or first_()).get('v') or {}
     os.makedirs(W, exist_ok=True)
     now, t0, fails = dt.datetime.now(ET), time.time(), []
 
@@ -1195,6 +1266,7 @@ def run(full):
             F = season(S, fin)
         except Exception as e:
             F = load('form.json') or None; fails.append(f'season: {type(e).__name__} {str(e)[:70]}')
+    S['tune'] = TN
     P, G, used, log = blend(S, B, K, C, I, GR, F, own)
     gc = {k: v for k, v in load('gclose.json').items() if k.split('|')[1] in S['G']}   # what everybody was expected to do when his game started: stays for the rest of the week
     for i, p in P.items():
@@ -1221,7 +1293,7 @@ def run(full):
     src = sorted(used, key=lambda b: -used[b])
     gb = sorted({b for D in B.values() for m in ('spread', 'total') for r in D['mk'].get(m, []) for x in r[3] for b in [D['books'].get(x, x)] if b != 'BettingPros Consensus'} - set(src))
     J = {'at': int(time.time()), 'wk': S['wk'], 'src': {'books': src, 'lines': gb, 'proj': ['Sleeper'] + (['CBS Sports'] if C else []), 'inj': I.get('ok', []) + ['Sleeper'],
-        'more': [n for n, q in (('VSiN', 'vsin.json'), ('ScoresAndOdds', 'splits.json')) if f(q) < 7200 and load(q).get('read', 1)]}, 'stats': STATS, 'P': P, 'G': G, 'w': (GR or {}).get('w')}
+        'more': [n for n, q in (('VSiN', 'vsin.json'), ('ScoresAndOdds', 'splits.json')) if f(q) < 7200 and load(q).get('read', 1)]}, 'stats': STATS, 'P': P, 'G': G, 'gs': S.get('_gs', {}), 'tune': {k: v for k, v in TN.items() if re.match(r'match|lv_|lk|pp_', k)}, 'w': (GR or {}).get('w')}
     z = load('seats.json')
     if PZ and time.time() - z.get('at', 0) < 60:
         print(f"{len(z['seats'])} pricers: " + ', '.join(f'{a} {c}/{b}' for a, b, c in z['seats']) + ''.join(' | ' + t for t in z['flags'][:6]))
@@ -1235,6 +1307,8 @@ def run(full):
 
 if __name__ == '__main__':
     a = (sys.argv[1:] or ['full'])[0]
+    if a == 'grades':
+        graders(); sys.exit(0)
     if a in ('books', 'lines', 'full'):
         c = books(a == 'lines')
         if a != 'full':

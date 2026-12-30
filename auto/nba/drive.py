@@ -33,6 +33,16 @@ def push():
     return not r.returncode
 
 
+def marks():
+    """The graders' memory on a branch of its own ('marks'), so that nothing learned is lost with a machine."""
+    D = '/tmp/nmarks/'; shutil.rmtree(D, ignore_errors=True); os.makedirs(D); L = [x for x in os.listdir(W) if re.fullmatch(r'g_\w+\.json|tune\.json|sharp_\d+\.json', x)]
+    for n in [x for x in L if x[:5] != 'sharp'] + sorted((x for x in L if x[:5] == 'sharp'), key=lambda x: int(x[6:-5]))[-3:]:
+        shutil.copy(W + n, D + n)
+    r = subprocess.run('cd /tmp/nmarks && git init -q -b marks && git add . && git -c user.name=pull -c user.email=noreply@github.com commit -q -m marks && git push -q -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" marks', shell=True, capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        say('marks not saved', r.stderr.replace(os.environ.get('GH_TOKEN', '-'), '***')[-200:])
+
+
 def age(n):
     p = W + n
     return time.time() - os.path.getmtime(p) if os.path.exists(p) else 1e9
@@ -52,6 +62,11 @@ except Exception:
 for n in ('grade.json', 'closing.json', *[f'graph{k}.json' for k in range(max(1, wk - 2), wk + 1) if wk]):
     if age(n) > 1e8:   # a fresh machine without its memory: the marks and the closing lines live in the feed too
         subprocess.run(f'curl -sf -m 20 "https://raw.githubusercontent.com/{R}/refs/heads/feed/{n}" -o {W}{n} || rm -f {W}{n}', shell=True)
+for n in ('tune.json', *[f'g_{x}.json' for x in ('props', 'injury', 'live', 'locks', 'match')], *[f'sharp_{k}.json' for k in range(max(1, wk - 2), wk + 1) if wk]):
+    if age(n) > 1e8:
+        subprocess.run(f'curl -sf -m 20 "https://raw.githubusercontent.com/{R}/refs/heads/marks/{n}" -o {W}{n} || rm -f {W}{n}', shell=True)
+        if age(n) > 1e8 and os.path.exists(HERE + n.replace('.json', '_start.json')):   # the backtest's memory of 12/30
+            shutil.copy(HERE + n.replace('.json', '_start.json'), W + n)
 bg, last, sent, on, bad, ok, n = {}, {'books': time.time() - min(600, max(0, age('books.json'))), 'lines': 0}, 0, 0, 0, 0, 0
 say(os.environ['GITHUB_EVENT_NAME'], f"books {age('books.json') / 60:.0f} min old")
 while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None and time.time() - t0 < LEN + 300:
@@ -62,6 +77,8 @@ while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None a
             if k != 'lines' or p.returncode:
                 say(k, f'exit {p.returncode}:', out[-600:].replace('\n', ' | '))
             del bg[k]
+            if k == 'grades':
+                marks()
             if k == 'books' and 'gaps' not in bg and a - t0 < LEN - 200:   # after every full read a phone opens the app and looks for odds that don't fit
                 bg['gaps'] = subprocess.Popen(GAPS, stdout=open('/tmp/gaps.txt', 'w'), stderr=subprocess.STDOUT)
     try:   # the last line before a tip is the closing line, so the phone also opens the app in the three minutes before one and right after it
@@ -70,8 +87,8 @@ while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None a
             tipped = a; bg['gaps'] = subprocess.Popen(GAPS, stdout=open('/tmp/gaps.txt', 'w'), stderr=subprocess.STDOUT)
     except Exception:
         pass
-    for k, gap in (('books', 600), ('lines', 90)):
-        if k not in bg and a - last[k] >= gap - 1 and (k == 'books' or on) and a - t0 < LEN - 300:
+    for k, gap in (('books', 600), ('lines', 90), ('grades', 600)):
+        if k not in bg and a - last.get(k, t0 - 480) >= gap - 1 and (k != 'lines' or on) and a - t0 < LEN - 300:
             last[k] = a
             bg[k] = subprocess.Popen(['timeout', '600', sys.executable, '-I', HERE + 'auto_nba.py', k], stdout=open(f'/tmp/{k}.txt', 'w'), stderr=subprocess.STDOUT)
     try:

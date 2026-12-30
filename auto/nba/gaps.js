@@ -6,7 +6,8 @@ const path=require('path'),rd=f=>{try{return JSON.parse(fs.readFileSync(f,'utf8'
 // the points of the odds graph, each one written once: graph<week>.json, league -> roster|roster -> points
 const flip=p=>[p[0],1-p[1],p[2],p[3],p[5],p[4],p[7],p[6],(p[8]||[]).map(q=>[1-q[0],...q.slice(1)]),(([a,b,c,d,...r])=>[b,a,-d,-c,...r.reverse()])(p[9]||[0,0,0,0]),p[10]];
 function graph_(z){if(!z.lt)return;   // without the times of the locks (lineups.json: l) the points would be wrong for good
- const f=path.join(path.dirname(process.argv[2]),`graph${z.w}.json`),O=rd(f)||{},W=O[z.lg]??={},T=p=>+new Date(p[0]);let n=0;
+ const f=path.join(path.dirname(process.argv[2]),`graph${z.w}.json`),O=rd(f)||{},V=O.pv??={};if(z.pv&&V[z.lg]!==z.pv){V[z.lg]=z.pv;O[z.lg]={}}   // a reprice (PV in nba.js): this week's graph is drawn again from its first game, all at the new prices
+ const W=O[z.lg]??={},T=p=>+new Date(p[0]);let n=0;
  for(const g of z.L){const r=g.k.split('|').reverse().join('|'),rev=!W[g.k]&&W[r],L=rev?W[r]:W[g.k]??=[],l=L.length?T(L[L.length-1]):0;for(const p of g.st||[])if(T(p)>l+6e4&&T(p)<Date.now()-3e4){L.push(rev?flip(p):p);n++}}
  if(n){fs.writeFileSync(f+'.new',JSON.stringify(O));fs.renameSync(f+'.new',f)}}
 function close_(z){const f=path.join(path.dirname(process.argv[2]),'closing.json'),O=rd(f)||{},was=JSON.stringify(O),S=rd(path.join(__dirname,'closing_seed.json'))||{};

@@ -1139,7 +1139,7 @@ function man(x,id,c,t,r,a=AW0){
  const e_=a*eager(cur,z.V,rest[0].c,rest.length),S_=K&&!H?soon((now-ended_(lf))/36e5):0,q=e_*(1-S_)/Math.max(1e-6,1-e_*S_),mm=q*cur+(1-q)*z.m;return {...o,c:cur,q,op:1,m:mm,v:Math.max(0,q*cur*cur+(1-q)*(z.v+z.m*z.m)-mm*mm)}}
 const slotFits=s=>FITS[s]||ANYP;
 function side(x,m,t,past){
- const PPt=m.players_points||{},R_=m.roster_id,a=awake(x,R_,t==null),f=past?gain(a):fac(R_,a),mk=(id,own)=>{if(!id||id==='0')return null;const c=PPt[id]??0,q=man(x,id,c,t,R_,a);q.own=own;return q},own=(m.starters||[]).map(i=>mk(i,1));while(own.length<A.slots.length)own.push(null);
+ const PPt=m.players_points||{},R_=m.roster_id,a=awake(x,R_,t==null),f=past?gain(a):fac(R_,a),mk=(id,own)=>{if(!id||id==='0')return null;const c=PPt[id]??0,q=man(x,id,c,t,R_,a);if(!own&&q.op){q.op=0;q.m=q.raw||0;q.q=undefined}q.own=own;return q},own=(m.starters||[]).map(i=>mk(i,1));while(own.length<A.slots.length)own.push(null);
  const S=new Set(m.starters||[]),bench=(m.players||[]).filter(i=>!S.has(i)).map(i=>mk(i,0)).filter(Boolean);
  for(const q of own.concat(bench))if(q&&q.st!==2){const w=q.q??0;q.m=q.q!=null?w*q.c+(q.m-w*q.c)*f:q.st===1?q.m:q.m*f}
  for(const b of bench)if(b.st===0&&b.rest.length){b.fu=chain(b.p,b.rest,a).m*f}
@@ -2403,4 +2403,4 @@ if(location.hostname==='localhost')window.__lv={_:LV._,D:()=>D,open:k=>openMU(D.
 
 }
 </script>
-<script>{const V='49ec310f',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>
+<script>{const V='d51e3f06',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>

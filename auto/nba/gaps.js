@@ -4,14 +4,16 @@
 const {chromium}=require(process.env.PW||'playwright-core'),fs=require('fs');
 const path=require('path'),rd=f=>{try{return JSON.parse(fs.readFileSync(f,'utf8'))}catch(e){return null}};
 // the points of the odds graph, each one written once: graph<week>.json, league -> roster|roster -> points
+const turn=s=>s&&{...s,pa:1-s.pa,mean:s.mean.slice().reverse(),v:s.v.slice().reverse(),pts:s.pts.slice().reverse(),own:s.own.slice().reverse()};   // sn: how both teams stood at the last point, for the reasons of the next one
 const flip=p=>[p[0],1-p[1],p[2],p[3],p[5],p[4],p[7],p[6],(p[8]||[]).map(q=>[1-q[0],...q.slice(1)]),(([a,b,c,d,...r])=>[b,a,-d,-c,...r.reverse()])(p[9]||[0,0,0,0]),p[10]];
 function graph_(z){if(!z.lt)return;   // without the times of the locks (lineups.json: l) the points would be wrong for good
- const f=path.join(path.dirname(process.argv[2]),`graph${z.w}.json`),O=rd(f)||{},V=O.pv??={};if(z.pv&&V[z.lg]!==z.pv){V[z.lg]=z.pv;O[z.lg]={}}   // a reprice (PV in nba.js): this week's graph is drawn again from its first game, all at the new prices
- const W=O[z.lg]??={},T=p=>+new Date(p[0]);let n=0;
- for(const g of z.L){const r=g.k.split('|').reverse().join('|'),rev=!W[g.k]&&W[r],L=rev?W[r]:W[g.k]??=[],l=L.length?T(L[L.length-1]):0;for(const p of g.st||[])if(T(p)>l+6e4&&T(p)<Date.now()-3e4){L.push(rev?flip(p):p);n++}}
+ const f=path.join(path.dirname(process.argv[2]),`graph${z.w}.json`),O=rd(f)||{},V=O.pv??={};if(z.pv&&V[z.lg]!==z.pv){V[z.lg]=z.pv;O[z.lg]={};if(O.sn)O.sn[z.lg]={}}   // a reprice (PV in nba.js): this week's graph is drawn again from its first game, all at the new prices
+ const N=((O.sn??={})[z.lg]??={}),W=O[z.lg]??={},T=p=>+new Date(p[0]);let n=0;
+ for(const g of z.L){const r=g.k.split('|').reverse().join('|'),rev=!W[g.k]&&W[r],L=rev?W[r]:W[g.k]??=[],l=L.length?T(L[L.length-1]):0;for(const p of g.st||[])if(T(p)>l+6e4&&T(p)<Date.now()-3e4){L.push(rev?flip(p):p);n++}
+  const s=g.sn,q=rev?r:g.k;if(s&&L.length&&Math.abs(s.t-T(L[L.length-1]))<2e3&&(!N[q]||N[q].t!==s.t)){N[q]=rev?turn(s):s;n++}}
  if(n){fs.writeFileSync(f+'.new',JSON.stringify(O));fs.renameSync(f+'.new',f)}}
 function close_(z){const f=path.join(path.dirname(process.argv[2]),'closing.json'),O=rd(f)||{},was=JSON.stringify(O),S=rd(path.join(__dirname,'closing_seed.json'))||{};
- if(z&&z.ok)for(const g of z.L){const {k,st,...v}=g,W=((O[z.lg]??={})[z.w]??={}),r=k.split('|').reverse().join('|'),q=W[k]||W[r];if(q&&q.b)continue;if(g.b&&q)q.b=1;else{delete W[r];W[k]=v}}
+ if(z&&z.ok)for(const g of z.L){const {k,st,sn,...v}=g,W=((O[z.lg]??={})[z.w]??={}),r=k.split('|').reverse().join('|'),q=W[k]||W[r];if(q&&q.b)continue;if(g.b&&q)q.b=1;else{delete W[r];W[k]=v}}
  for(const l in S)for(const w in S[l])for(const k in S[l][w])((O[l]??={})[w]??={})[k]=S[l][w][k];
  if(z&&z.ok)graph_(z);
  if(JSON.stringify(O)!==was){fs.writeFileSync(f+'.new',JSON.stringify(O));fs.renameSync(f+'.new',f)}}

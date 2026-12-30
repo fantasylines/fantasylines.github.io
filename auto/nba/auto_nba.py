@@ -1050,7 +1050,8 @@ def load_seed(n):
 
 
 def lineups(S):
-    """Who started for each team when a game tipped off (lineups.json): in Lock-In only a starter of that moment can be locked in for the game, not somebody put in afterwards."""
+    """Who started for each team when a game tipped off (lineups.json): in Lock-In only a starter of that moment can be locked in for the game, not somebody put in afterwards.
+    s = every change of a lineup with its time, so the odds graph can look back at the lineups of any moment."""
     H, ch, now = load('lineups.json'), 0, time.time()
     for lg in LG:
         z = H.get(lg) or {}
@@ -1063,6 +1064,18 @@ def lineups(S):
                 t = (S['G'][g]['a'], S['G'][g]['h'])
                 z['g'][g] = {str(m['roster_id']): [i for i in m.get('starters') or [] if i in S['P'] and S['P'][i][1] in t] for m in M or []}
             ch = 1
+        # every change of a lineup, seen for the first time now (lock_seed.json: the night the league drafted)
+        if now - z.get('sa', 0) > 55 or 's' not in z:
+            seed = load_seed('lock_seed.json').get(lg) or {}
+            s = z.setdefault('s', seed.get('s', {}) if seed.get('wk') == S['wk'] else {})
+            try:
+                for m in M if new else get(f"{SL}v1/league/{lg}/matchups/{S['wk']}?t={int(now)}") or []:
+                    c, st = s.setdefault(str(m['roster_id']), []), [str(i) for i in m.get('starters') or []]
+                    if st and (not c or c[-1][1] != st):
+                        c.append([int(now) if c else 0, st]); del c[1:-60]
+                z['sa'] = int(now); ch = 1
+            except Exception as e:
+                print('lineups', type(e).__name__, str(e)[:80])
         # when each lock was made: seen for the first time now (lock_seed.json: the night the league drafted, before this was written down)
         if now - z.get('la', 0) > 55 or 'l' not in z:
             L = z.setdefault('l', (load_seed('lock_seed.json').get(lg) or {}).get('l', {}) if (load_seed('lock_seed.json').get(lg) or {}).get('wk') == S['wk'] else {})

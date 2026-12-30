@@ -107,8 +107,8 @@ def sleeper():
     y = st['season']
     if st.get('season_type') != 'regular' or not w:
         return None
-    J = {'wk': w, 'y': y, 'G': {}, 'pr': {}, 'P': {}}
-    urls = [f'{SL}{a}/nba/{"regular/" if a == "scores" else ""}{y}/{x}' + ('' if a == 'scores' else '?season_type=regular') for x in (w, w + 1) for a in ('scores', 'projections')]
+    J = {'wk': w, 'y': y, 'G': {}, 'pr': {}, 'P': {}, 'at': int(time.time())}
+    urls = [f'{SL}{a}/nba/{"regular/" if a == "scores" else ""}{y}/{x}' + ('' if a == 'scores' else f'?season_type=regular&t={int(time.time() // 240)}') for x in (w, w + 1) for a in ('scores', 'projections')]
     with cf.ThreadPoolExecutor(4) as ex:
         R = list(ex.map(lambda u: (get(u) if 'scores' in u else get(u)), urls))
     games(J, R[0] + R[2])
@@ -608,7 +608,7 @@ def blend(S, B, K, C, I, GR=None, F=None, own=None):
         o['r'] = [round(plain[i][nx][j] / s[j] * (1 + KEEP * (max(.6, min(1.6, ra.get(j, 1))) - 1)), 3) if s[j] > .05 else 1 for j in range(len(STATS))]
         up = [g for g in order if S['G'][g]['s'] == 0]
         if up:
-            c = [chance(S, I, i, S['G'][g], M.get((i, g))) for g in up[:6]]
+            c = [chance(S, I, i, S['G'][g], M.get((i, up[0]))) for g in up[:6]]
             if min(x[0] for x in c) < .945 or max(x[0] for x in c) > .955:
                 o['i'] = [{g: x[0] for g, x in zip(up, c)}, c[0][1], c[0][2]]
             if Z:
@@ -714,19 +714,19 @@ def chance(S, I, i, g, mk=None):
         p = x if a[0] == 'RotoWire' or not t else min(p, x) if x < .1 or p < .1 else (p + x) / 2
         why = next((r[3] for r in fresh if r[0] != 'RotoWire' and r[3]), why) or why
         src = a[0]
-    n = max((len(v) for v in (mk or {}).values()), default=0)
+    n, ret = max((len(v) for v in (mk or {}).values()), default=0), False
     d = g['d']
     if back == '2099-01-01':
         return 0., why, src
     if back and d < back and not (fresh and fresh[0][0] == 'RotoWire' and fresh[0][1] > .9):
         p = min(p, .03)
     elif back and p < .5 and d >= back:
-        p = min(.8, .5 + .1 * (dt.date.fromisoformat(d) - dt.date.fromisoformat(back)).days)
-    elif not nxt and not back:   # later games: some of the doubt is gone by then
+        p, ret = min(.8, .5 + .1 * (dt.date.fromisoformat(d) - dt.date.fromisoformat(back)).days), True
+    if n >= 4:
+        p = max(p, .85 if p >= .5 else .7 if p > .1 else .4) if nxt or not back or d >= back else p   # 94 in 100 players with five books' lines at the tip played
+    if not nxt and not ret and (not back or d >= back):   # later games: some of the doubt is gone by then
         gap = days - max(0, (first - now) / 86400)
-        p = .95 - (.95 - p) * (.8 if p < .1 else .55) ** max(.6, gap / 1.5)
-    if n >= 4 and nxt:
-        p = max(p, .85 if p >= .5 else .7 if p > .1 else .4)   # 94 in 100 players with five books' lines at the tip played
+        p = max(p, .95 - (.95 - p) * (.8 if p < .1 else .55) ** max(.6, gap / 1.5))
     return round(max(0, min(.97, p)), 2), why, src
 
 
@@ -952,7 +952,7 @@ def run(full):
             fails.append(f'{n}: {type(e).__name__} {str(e)[:70]}')
         return keep
     S0, S = load('sleeper.json'), None
-    if not S0 or t0 - os.path.getmtime(W + 'sleeper.json') > 280:
+    if not S0 or t0 - S0.get('at', 0) > 240:   # its own time: the file is written with every look at the scores, so the file's age never got there and tags, teams and projections stayed as they were when the run began (12/29)
         S = tryit('sleeper.json', sleeper, S0)
     else:
         S = S0

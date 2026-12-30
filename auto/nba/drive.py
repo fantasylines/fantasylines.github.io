@@ -21,7 +21,7 @@ def push():
     shutil.rmtree(D, ignore_errors=True); os.makedirs(D)
     for n in ['nba.json'] + [f'n{k}.json' for k in range(s - 8, s + 360)]:
         os.link(W + 'nba.json', D + n)
-    for n in ('grade.json', 'seats.json', 'hist.json', 'gaps.json'):
+    for n in ('grade.json', 'seats.json', 'hist.json', 'gaps.json', 'lineups.json'):
         if os.path.exists(W + n):
             shutil.copy(W + n, D + n)
     r = subprocess.run('cd /tmp/nfeed && git init -q -b feed && git add . && git -c user.name=pull -c user.email=noreply@github.com commit -q -m feed && git push -q -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" feed', shell=True, capture_output=True, text=True, timeout=120)

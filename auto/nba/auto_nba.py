@@ -733,6 +733,28 @@ def chance(S, I, i, g, mk=None):
 SKIP = re.compile(r'^(q\d|h\d|ot|pts_|pos_|rank|min|plus|gp|gs|reb_ast|blk_stl)')
 
 
+LG = ['1443474986583994368']   # leagues whose lineups are kept
+
+
+def lineups(S):
+    """Who started for each team when a game tipped off (lineups.json): in Lock-In only a starter of that moment can be locked in for the game, not somebody put in afterwards."""
+    H, ch, now = load('lineups.json'), 0, time.time()
+    for lg in LG:
+        z = H.get(lg) or {}
+        if z.get('wk') != S['wk']:
+            z = {'wk': S['wk'], 'g': {}}
+        new = [g for g, x in S['G'].items() if x['s'] == 1 and g not in z['g'] and now - x['t'] < 5400]
+        if new:
+            M = get(f"{SL}v1/league/{lg}/matchups/{S['wk']}?t={int(now)}")
+            for g in new:
+                t = (S['G'][g]['a'], S['G'][g]['h'])
+                z['g'][g] = {str(m['roster_id']): [i for i in m.get('starters') or [] if i in S['P'] and S['P'][i][1] in t] for m in M or []}
+            ch = 1
+        H[lg] = z
+    if ch:
+        save('lineups.json', H)
+
+
 def history(S, on, box):
     """The week's games as they went, a look every five minutes, so the odds graph fills in with nobody watching (hist.json).
     E: [time, {game: [share left, {player: [stat number, value, ...]}]}], only what changed since the look before."""
@@ -941,6 +963,10 @@ def run(full):
     if not S:
         print('no season'); return 3
     on = [g for g, x in S['G'].items() if x['s'] == 1]
+    try:
+        lineups(S)
+    except Exception as e:
+        fails.append('lineups: ' + type(e).__name__)
     fin = sum(x['s'] == 2 for x in S['G'].values())
     old = load('played.json')
     if old.get('n') != [S['wk'], fin]:

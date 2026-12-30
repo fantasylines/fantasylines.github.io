@@ -910,6 +910,13 @@ SKIP = re.compile(r'^(q\d|h\d|ot|pts_|pos_|rank|min|plus|gp|gs|reb_ast|blk_stl)'
 LG = ['1443474986583994368']   # leagues whose lineups are kept
 
 
+def load_seed(n):
+    try:
+        return json.load(open(HERE + n))
+    except Exception:
+        return {}
+
+
 def lineups(S):
     """Who started for each team when a game tipped off (lineups.json): in Lock-In only a starter of that moment can be locked in for the game, not somebody put in afterwards."""
     H, ch, now = load('lineups.json'), 0, time.time()
@@ -924,6 +931,19 @@ def lineups(S):
                 t = (S['G'][g]['a'], S['G'][g]['h'])
                 z['g'][g] = {str(m['roster_id']): [i for i in m.get('starters') or [] if i in S['P'] and S['P'][i][1] in t] for m in M or []}
             ch = 1
+        # when each lock was made: seen for the first time now (lock_seed.json: the night the league drafted, before this was written down)
+        if now - z.get('la', 0) > 55 or 'l' not in z:
+            L = z.setdefault('l', (load_seed('lock_seed.json').get(lg) or {}).get('l', {}) if (load_seed('lock_seed.json').get(lg) or {}).get('wk') == S['wk'] else {})
+            q = 'query q { w: matchup_legs_raw(league_id: "%s", round: %d){ roster_id starters_games } }' % (lg, S['wk'])
+            try:
+                for m in (get(SL + 'graphql?' + urllib.parse.urlencode({'query': q}), 9).get('data') or {}).get('w') or []:
+                    for i, g in (m.get('starters_games') or {}).items():
+                        o = L.setdefault(str(m['roster_id']), {})
+                        if g and (o.get(i) or [''])[0] != g:
+                            o[i] = [g, int(now)]
+                z['la'] = int(now); ch = 1
+            except Exception as e:
+                print('locks', type(e).__name__, str(e)[:80])
         H[lg] = z
     if ch:
         save('lineups.json', H)

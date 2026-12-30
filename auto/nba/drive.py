@@ -1,10 +1,11 @@
 """Keeps nba.json fresh around the clock: one GitHub run after another. The books' pages are read again every ten minutes, live game lines every
 minute and a half while games are on, everything else every 20 seconds during games and every 45 seconds otherwise. The result goes to the branch 'feed'."""
-import datetime as dt, json, os, shutil, subprocess, sys, time
+import datetime as dt, json, os, re, shutil, subprocess, sys, time
 from zoneinfo import ZoneInfo
 W, HERE, R, WF = '/tmp/nba_pull/', os.path.dirname(os.path.abspath(__file__)) + '/', os.environ['GITHUB_REPOSITORY'], 'nba.yml'
 t0, LEN = time.time(), 50 * 60
 APP = ['https://fantasylines.github.io/?league=1443474986583994368']   # the league the gap check opens
+GAPS, tipped = ['timeout', '170', 'node', HERE + 'gaps.js', W + 'gaps.json', *APP], 0
 say = lambda *a: print(dt.datetime.now(ZoneInfo('America/New_York')).strftime('%-I:%M:%S %p'), *a, flush=True)
 
 
@@ -21,9 +22,11 @@ def push():
     shutil.rmtree(D, ignore_errors=True); os.makedirs(D)
     for n in ['nba.json'] + [f'n{k}.json' for k in range(s - 8, s + 360)]:
         os.link(W + 'nba.json', D + n)
-    for n in ('grade.json', 'seats.json', 'hist.json', 'gaps.json', 'lineups.json'):
+    for n in ('grade.json', 'seats.json', 'hist.json', 'gaps.json', 'lineups.json', 'closing.json'):
         if os.path.exists(W + n):
             shutil.copy(W + n, D + n)
+    for n in sorted((x for x in os.listdir(W) if re.fullmatch(r'graph\d+\.json', x)), key=lambda x: int(x[5:-5]))[-4:]:   # the odds graphs of this week and the last ones
+        shutil.copy(W + n, D + n)
     r = subprocess.run('cd /tmp/nfeed && git init -q -b feed && git add . && git -c user.name=pull -c user.email=noreply@github.com commit -q -m feed && git push -q -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" feed', shell=True, capture_output=True, text=True, timeout=120)
     if r.returncode:
         say('push failed', r.stderr.replace(os.environ.get('GH_TOKEN', '-'), '***')[-200:])
@@ -41,8 +44,14 @@ def newest():
 
 
 os.makedirs(W, exist_ok=True)
-if age('grade.json') > 1e8:   # a fresh machine without its memory: the marks live in the feed too
-    subprocess.run(f'curl -sf -m 20 "https://raw.githubusercontent.com/{R}/refs/heads/feed/grade.json" -o {W}grade.json || rm -f {W}grade.json', shell=True)
+wk = 0
+try:
+    wk = json.load(open(W + 'sleeper.json'))['wk']
+except Exception:
+    pass
+for n in ('grade.json', 'closing.json', *[f'graph{k}.json' for k in range(max(1, wk - 2), wk + 1) if wk]):
+    if age(n) > 1e8:   # a fresh machine without its memory: the marks and the closing lines live in the feed too
+        subprocess.run(f'curl -sf -m 20 "https://raw.githubusercontent.com/{R}/refs/heads/feed/{n}" -o {W}{n} || rm -f {W}{n}', shell=True)
 bg, last, sent, on, bad, ok, n = {}, {'books': time.time() - min(600, max(0, age('books.json'))), 'lines': 0}, 0, 0, 0, 0, 0
 say(os.environ['GITHUB_EVENT_NAME'], f"books {age('books.json') / 60:.0f} min old")
 while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None and time.time() - t0 < LEN + 300:
@@ -53,8 +62,14 @@ while time.time() - t0 < LEN or bg.get('books') and bg['books'].poll() is None a
             if k != 'lines' or p.returncode:
                 say(k, f'exit {p.returncode}:', out[-600:].replace('\n', ' | '))
             del bg[k]
-            if k == 'books' and a - t0 < LEN - 200:   # after every full read a phone opens the app and looks for odds that don't fit
-                bg['gaps'] = subprocess.Popen(['timeout', '170', 'node', HERE + 'gaps.js', W + 'gaps.json', *APP], stdout=open('/tmp/gaps.txt', 'w'), stderr=subprocess.STDOUT)
+            if k == 'books' and 'gaps' not in bg and a - t0 < LEN - 200:   # after every full read a phone opens the app and looks for odds that don't fit
+                bg['gaps'] = subprocess.Popen(GAPS, stdout=open('/tmp/gaps.txt', 'w'), stderr=subprocess.STDOUT)
+    try:   # the last line before a tip is the closing line, so the phone also opens the app in the three minutes before one and right after it
+        z = [x['t'] - a for x in json.load(open(W + 'sleeper.json'))['G'].values()]
+        if 'gaps' not in bg and a - tipped > 170 and any(-150 < t < -20 or 45 < t < 170 for t in z) and a - t0 < LEN - 100:
+            tipped = a; bg['gaps'] = subprocess.Popen(GAPS, stdout=open('/tmp/gaps.txt', 'w'), stderr=subprocess.STDOUT)
+    except Exception:
+        pass
     for k, gap in (('books', 600), ('lines', 90)):
         if k not in bg and a - last[k] >= gap - 1 and (k == 'books' or on) and a - t0 < LEN - 300:
             last[k] = a

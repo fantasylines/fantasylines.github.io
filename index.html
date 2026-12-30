@@ -1264,7 +1264,7 @@ function boardD(){const w=W0,x=X[w],cur=pair(M).map(m=>make(x,m,w)).sort((a,b)=>
  G.sd=Math.sqrt(cur.reduce((s,g)=>s+g.op.z[0].v+g.op.z[1].v,0)/(2*cur.length))||30;G.drift=.065;const [K,O_]=today(x);
  const D={nba:1,demo:DEMO,dr:DEMO&&C.lg!=='demo'?1:0,nos:NOS,cfg:{...C,me:G.nm[C.me]||'',fin:G.last},any:1,week:w,curWeek:w,checked:now,close:far,finalClose:far,closeLabel:'',reopenAt:null,futuresLock:far,futPauses:[],futuresStraightFrom:'2000-01-01',mlCap:C.cap,nfl:[],heads:{},faces:{},history:{},gameWin:{[w]:wins_(x)},gameProps:{},lookahead:null,tbFutures:null,futures:{rows:[]},['kicks'+w]:K,['opp'+w]:O_};
  LOG=LS.get(lK())||{};cur.forEach(g=>{g.st=g.live?steps(x,g.m,g.op):[];graph(g,true)});
- G.cur=cur;A.pas=cur.map(g=>g.l.pa);G.fut=[];const fr=C.futs&&futures(cur,A.pas);A.noF=!fr;D.futures.rows=fr||G.order.map(r=>[G.nm[r],seedT(r,w),null]);
+ G.cur=cur;G.str=wk_;A.pas=cur.map(g=>g.l.pa);G.fut=[];const fr=C.futs&&futures(cur,A.pas);A.noF=!fr;D.futures.rows=fr||G.order.map(r=>[G.nm[r],seedT(r,w),null]);
  D['fantasy'+w]=cur.map(show_);D.fantasy=D['fantasy'+w].slice();D.props=C.props?propsN(cur):{};
  LV._.set({TX:{at:now,wk:w,nm:Object.fromEntries(Object.entries(PL).map(([i,p])=>[i,p.n]))},PROJ:Object.fromEntries(Object.entries(PL).map(([i,p])=>[i,p])),SL:A.slots,FIT:{},ORD:[],LG:C.lg,WHO:G.nm,C:COV});nd=D;return D}
 const stars=()=>{for(const r of G.order){delete A.star[G.nm[r]];const pick=C.star[r],K=DR&&DR.got,R=(G.ros[r].players||[]).filter(i=>IDS[i]).sort((a,b)=>(K?K.has(b)-K.has(a):0)||val0(b)-val0(a)),b=pick&&IDS[pick]&&(!K||K.has(pick))&&!(DEMO&&!K&&C.lg!=='demo')?pick:R[0];if(b)A.star[G.nm[r]]={s:pic(b,120),l:pic(b),n:(PL[b]||{}).n||''}}};
@@ -1304,8 +1304,9 @@ const toBe=(x,r,k,R_=G.ros[r])=>{const a=awake(x,r),t=x.L.length?x.L[0].t-6e4:Da
  const go=(i,seen)=>{for(let j=0;j<S.length;j++){if(seen.has(j)||!ok(i,j))continue;seen.add(j);if(m[j]==null||go(m[j],seen)){m[j]=i;return true}}return false};for(const i of Object.keys(V).sort((p,q)=>V[q]-V[p]))if(V[i]>0)go(i,new Set());
  const s=(R_.starters||[]).reduce((n,i)=>n+(V[i]||0),0),B=new Set(Object.values(m)),pk=.88*Math.max(0,Math.min(.7,1.6*(a-.45))),us=new Set();let h=0;for(let j=0;j<S.length;j++){if(m[j]!=null){h+=V[m[j]];continue}const q=pk&&free(x).find(q=>!us.has(q)&&q.p.el.some(e=>slotFits(S[j]).includes(e)));if(q){us.add(q);h+=pk*q.m}}
  const b=k===1?Math.min(.9,.03+a):Math.min(.92,.05+1.1*a);return ((1-b)*s+b*h)*(.985+.21*Math.min(a,.4)-.04*Math.max(0,a-.65))*deep(.026,a,Object.keys(V).filter(i=>!B.has(i)).map(i=>V[i]),h/S.length)};
+const wk_=(r,m)=>{for(const g of G.cur||[]){const i=g.m.findIndex(q=>q.roster_id===r);if(i>=0&&g.op&&g.op.z[i].mean>20)return .5*m+.5*g.op.z[i].mean}return m};
 async function ahead(D){const w=Math.min(W0+2,G.last,25);if(w<=W0)return;const x=AHD[w]||week(w,...await Promise.all([sched(w),projs(w)]),null),o={};AHD[w]=x;for(const id in x.P)if(!PL[id]){X[w]=x;men();delete X[w];break}
- for(const r of G.order)o[r]=toBe(x,r,w-W0);const av=G.order.reduce((s,r)=>s+o[r],0)/G.order.length;if(av<20)return;G.str=(r,m,a)=>{return .6*m+.4*a*o[r]/av};D.futures.rows=futures(G.cur,A.pas)||D.futures.rows;redraw()}
+ for(const r of G.order)o[r]=toBe(x,r,w-W0);const av=G.order.reduce((s,r)=>s+o[r],0)/G.order.length;if(av<20)return;G.str=(r,m,a)=>.6*wk_(r,m)+.4*a*o[r]/av;D.futures.rows=futures(G.cur,A.pas)||D.futures.rows;redraw()}
 const playing=()=>X[W0]&&X[W0].L.some(g=>g.s===1);
 async function step(){if(busy||document.hidden||!nd)return;busy=1;const now=Date.now(),w=W0,D_=nd;try{
  if(now-at.w>6e5){at.w=now;const s=await get('v1/state/nba').catch(()=>null);if(s&&(s.display_week||s.week)>W0&&W0<G.last&&document.getElementById('mu').hidden&&document.getElementById('slipbtn').hidden){location.reload();return}if(s&&(s.display_week||s.week)>=W0)delete G.lg.up_;
@@ -2448,4 +2449,4 @@ if(location.hostname==='localhost')window.__lv={_:LV._,D:()=>D,open:k=>openMU(D.
 
 }
 </script>
-<script>{const V='2bbd5fdb',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>
+<script>{const V='a0c59a00',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>

@@ -275,8 +275,8 @@ def notes(S, now):
     """RotoWire's and FantasyPros' notes about every player, by way of Sleeper's app, with the minute they came out: {player id: [[source, kind, day it speaks about, unix time, weeks, body part]]}.
     Whoever plays within 40 hours is looked up every time (one second for 300 players), everybody else every ten minutes."""
     H, t0 = load('notes.json'), now.timestamp()
-    if H.get('v') != 1:
-        H = {'v': 1, 'all': 0, 'P': {}}
+    if H.get('v') != 2:
+        H = {'v': 2, 'all': 0, 'P': {}}
     soon = {t for x in S['G'].values() if x['s'] == 0 and x['t'] < t0 + 40 * 3600 for t in (x['a'], x['h'])}
     full = t0 - H['all'] > 600
     ids = [i for i, p in S['P'].items() if i in S['pr'] or p[2] or i in H['P']]
@@ -447,9 +447,44 @@ def injuries(now, S):
 
     def sky():
         BS.update(writers(S, now)); ok.append('Bluesky')
-    N, OF, BS, say_ = {}, {}, {}, []
-    with cf.ThreadPoolExecutor(5) as ex:
-        for f in [ex.submit(g) for g in (page, espn, sleepers, nba, sky)]:
+
+    def nbc():
+        """NBC Sports' player news (Rotoworld), read every five minutes: a second desk of writers next to RotoWire's."""
+        H = load('nbc.json')
+        if now.timestamp() - H.get('at', 0) > 290:
+            L = {tuple(r[:2]): r for r in H.get('L', []) if r[2] > now.timestamp() - 4 * 86400}
+            page_ = ''
+            for k in range(1, 2 if L else 5):   # the newest ten; after a break the forty before them too, ten seconds apart as their robots.txt asks
+                time.sleep(10 if k > 1 else 0); page_ += get('https://www.nbcsports.com/fantasy/basketball/player-news' + (f'?p={k}' if k > 1 else ''), 25, False)
+            for b in page_.split('<div class="PlayerNewsPost"')[1:]:
+                g = lambda c: (lambda m: re.sub(r'\s+', ' ', html.unescape(re.sub('<[^>]+>', ' ', m[1]))).strip() if m else '')(re.search(rf'class="PlayerNewsPost-{c}"[^>]*>(.*?)(?=</div>|</h3>|</span>)', b, re.S))
+                d = re.search(r'PlayerNewsPost-date"[^>]*data-date="([^"]+)"', b); n, h = f"{g('firstName')} {g('lastName')}", g('headline')
+                if d and h and g('lastName'):
+                    at = dt.datetime.fromisoformat(d[1].replace('Z', '+00:00')).timestamp(); L[n, h] = [n, h, int(at), g('type')]
+            H = {'at': now.timestamp(), 'L': sorted(L.values(), key=lambda r: r[2])[-150:]}; save('nbc.json', H)
+        for n, h, at, more in H['L']:
+            k, on, wk = IJ.read(h, '', at)   # only the headline: the text under it tells about other games and other players
+            if not k and more == 'Injury' and re.search(r'\b(?:exited|left)\b', h):   # "exited Tuesday's win with a right arm injury"
+                k = 'exit'
+            if k and k != 'gl' and at > now.timestamp() - 4 * 86400:
+                say_.append((nk(n), ['NBC Sports', k, on, at, wk, '']))
+        ok.append('NBC Sports')
+
+    def fives():
+        """The starting fives 20 to 30 minutes before the tip (Daily NBA Lineups, 90 of 90 right in December): who starts, plays. Only for players somebody had doubts about."""
+        H = load('fives.json')
+        if now.timestamp() - H.get('at', 0) > 55:
+            L = []
+            for f in get('https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=dailynbalineups.bsky.social&limit=30&filter=posts_no_replies', 15)['feed']:
+                r = f['post']['record']; at = dt.datetime.fromisoformat(r['createdAt'].replace('Z', '+00:00')).timestamp(); alt = ' '.join(x.get('alt') or '' for x in (r.get('embed') or {}).get('images') or [])
+                m = re.search(r'starting 5 against .*?PG: (.+?)\.? SG: (.+?)\.? SF: (.+?)\.? PF: (.+?)\.? C: (.+?)\.?$', alt.strip())
+                if m and 'reason' not in f and at > now.timestamp() - 5 * 3600:
+                    L += [[nk(x), int(at)] for x in m.groups()]
+            H = {'at': now.timestamp(), 'L': L}; save('fives.json', H)
+        FV.extend(H['L']); ok.append('Daily NBA Lineups')
+    N, OF, BS, say_, FV = {}, {}, {}, [], []
+    with cf.ThreadPoolExecutor(7) as ex:
+        for f in [ex.submit(g) for g in (page, espn, sleepers, nba, sky, nbc, fives)]:
             try:
                 f.result()
             except Exception as e:
@@ -466,6 +501,10 @@ def injuries(now, S):
     for n, r in say_:
         for i in ID.get(n, []) if len(ID.get(n, [])) == 1 else []:
             N.setdefault(i, []).append(r)
+    for n, at in FV:
+        for i in ID.get(n, []) if len(ID.get(n, [])) == 1 else []:
+            if any(r[3] > at - 4 * 86400 for r in N.get(i, [])):
+                N[i].append(['Daily NBA Lineups', 'a', '', at, 0, ''])
     if not OF:   # the last one we have, as long as it isn't old
         OF = load('off.json')
     for i, L in (BS or {}).items():

@@ -7,6 +7,7 @@ DAY = r'(?:mon|tues|wednes|thurs|fri|satur|sun)day'
 DAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
 KIND = [(n, re.compile(r, re.I)) for n, r in (   # the first that fits, in the headline, else in the text
     ('season', r"\b(?:out for (?:the )?(?:season|year)|season-ending|(?:rest|remainder) of the season|done for (?:the )?(?:season|year))\b"),
+    ('a', r"\b(?:after (?:a )?brief (?:exit|absence)|return(?:s|ed) to (?:the )?(?:\w+day's )?(?:game|contest|action|floor|win|loss)|checks back in)\b"),   # was hurt and came back in the same game
     ('exit', r"\b(?:won't return|will not return|doesn't return|does not return|not returning|questionable to return|doubtful to return|exits?|leaves|heads? to (?:the )?locker room|left (?:the|\w+day's) game)\b"),
     ('weeks', r"\b(?:re-?evaluated in|out (?:at least )?(?:\w+ ){0,2}weeks?|indefinitely|miss (?:at least )?(?:\w+ ){0,3}weeks?|multiple weeks|undergoes|surgery|week-to-week)\b"),
     ('gl', r"\b(?:g league|two-way)\b"),
@@ -63,7 +64,8 @@ def outlook(rows, now, tips, last=0, sat=0, off=None):
             back = max(back, r[3] + 21 * 86400)
         elif r[1] in 'apq' and r[1]:
             back = 0
-    N = [r for r in R if r[1] in NEXT and (r[2] == d1 or not r[2] and r[3] > last + (0 if r[1] in ('exit', 'hurt') else 7200))]
+    # who left a game hurt: the day in that note is the day he left, the question is the next game
+    N = [r for r in R if r[1] in NEXT and (r[2] == d1 or (not r[2] or r[1] == 'exit' and not any(q[1] == 'a' and r[3] < q[3] < r[3] + 36000 for q in R)) and r[3] > last + (0 if r[1] in ('exit', 'hurt') else 7200))]
     k = N[-1][1] if N else ''
     if k == 'hurt' and sat:
         k = 'o'

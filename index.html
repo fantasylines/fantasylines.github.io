@@ -1001,9 +1001,11 @@ body.stk::after{content:"";position:fixed;inset:0 0 auto;height:72px;z-index:9;b
 
 /* iPhone home screen app: only the box scrolls (any_ui.js, last lines) */
 html.sh,html.sh body{height:100%;min-height:0;overflow:hidden!important;overscroll-behavior:none}
-html.sh .wrap{position:fixed;top:0;left:0;right:0;height:100vh;box-sizing:border-box;overflow:hidden auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+html.sh .wrap{position:fixed;top:0;left:0;right:0;height:var(--full,100vh);box-sizing:border-box;overflow:hidden auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 /* the room for the iPhone's own top bar was body's padding, which a fixed box doesn't see */
 @media(max-width:760px){html.sh .wrap{padding-top:calc(var(--st) + 78px)!important}}@media(min-width:761px){html.sh .wrap{padding-top:calc(var(--st) + 14px)!important}}
+/* the part of the screen iOS leaves out of the window (--gap, any_ui.js) */
+@media(max-width:760px){html.sh nav#tabs{bottom:calc(8px + env(safe-area-inset-bottom)*.55 - var(--gap,0px))}html.sh #slipbtn{bottom:calc(84px + env(safe-area-inset-bottom)*.55 - var(--gap,0px))!important}html.sh.plo #slipbtn,html.sh .plo #slipbtn{bottom:calc(18px + env(safe-area-inset-bottom)*.55 - var(--gap,0px))!important}html.sh :is(#ov,#tk,#mu,#plr,#set){bottom:calc(0px - var(--gap,0px))}html.sh .stf{bottom:calc(0px - var(--gap,0px))}}
 </style>
 </head><body>
 <div class="wrap">
@@ -1736,6 +1738,9 @@ return {day,mv,led,locks,lockC,pickC,fxTabs,fxMore,fxHide,start,fail,settings,th
  let q=0;const go=()=>{if(!q)q=requestAnimationFrame(()=>{q=0;fit();const r=document.querySelector('#games .ral');document.body.classList.toggle('rov',!!r&&r.scrollWidth>r.clientWidth+4)})};for(const id of ['view','mu'])new MutationObserver(go).observe(document.getElementById(id),{childList:true,subtree:true});new MutationObserver(go).observe(document.body,{attributes:true,attributeFilter:['data-tab','class']});addEventListener('resize',go);document.fonts&&document.fonts.ready.then(go)}
 {let on=null;const f=()=>{const n=document.getElementById('tabs'),y=n&&innerWidth>760&&scrollY>20&&n.getBoundingClientRect().top<=11;if(y!==on)document.body.classList.toggle('stk',on=!!y)};addEventListener('scroll',f,{passive:true});addEventListener('resize',f)}
 {const H=document.documentElement,W=document.querySelector('.wrap');if(W&&(H.classList.contains('app')||location.hostname==='localhost'&&/[?&]shell=1/.test(location.search))){
+ let gap=0;const set=(k,v)=>{if(H.style.getPropertyValue(k)!==v)H.style.setProperty(k,v)},fit=()=>{const up=innerHeight>innerWidth,g=up?Math.max(screen.width,screen.height)-innerHeight:0;if(g>110)return;gap=g<2?0:g;set('--gap',gap+'px');set('--full',innerHeight+gap+'px')};
+ fit();setInterval(fit,700);for(const e of ['resize','orientationchange','pageshow','focusout'])addEventListener(e,()=>{fit();setTimeout(fit,300)});if(window.visualViewport)visualViewport.addEventListener('resize',fit);
+ {let n=0,t=0;document.addEventListener('click',e=>{const f=e.target.closest('#foot');if(!f)return;n=Date.now()-t<700?n+1:1;t=Date.now();if(n===5){const d=document.createElement('div');d.style.cssText='position:absolute;visibility:hidden;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)';f.append(d);const c=getComputedStyle(d),v=window.visualViewport||{},p=document.createElement('p');p.textContent=[innerWidth+'x'+innerHeight,'screen '+screen.width+'x'+screen.height,'outer '+outerHeight,'visual '+Math.round(v.height)+' at '+Math.round(v.offsetTop),'top '+c.paddingTop,'bottom '+c.paddingBottom,'gap '+gap].join(' \u00b7 ');f.append(p);d.remove()}})}
  const nat=window.scrollTo.bind(window),up=f=>(x,y)=>x&&typeof x==='object'?W[f](x):W[f](x||0,y||0);let y0=0,dy=0;H.classList.add('sh');
  for(const k of ['scrollY','pageYOffset'])Object.defineProperty(window,k,{configurable:true,get:()=>W.scrollTop>0?W.scrollTop:Math.min(W.scrollTop,-dy)});
  window.scrollTo=window.scroll=up('scrollTo');window.scrollBy=up('scrollBy');W.addEventListener('scroll',()=>dispatchEvent(new Event('scroll')),{passive:true});
@@ -2684,4 +2689,4 @@ if(location.hostname==='localhost')window.__lv={_:LV._,D:()=>D,open:k=>openMU(D.
 
 }
 </script>
-<script>{const V='18c94ed9',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>
+<script>{const V='f92f6c76',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>

@@ -1002,6 +1002,8 @@ body.stk::after{content:"";position:fixed;inset:0 0 auto;height:72px;z-index:9;b
 /* iPhone home screen app: only the box scrolls (any_ui.js, last lines) */
 html.sh,html.sh body{height:100%;min-height:0;overflow:hidden!important;overscroll-behavior:none}
 html.sh .wrap{position:fixed;top:0;left:0;right:0;height:100vh;box-sizing:border-box;overflow:hidden auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+/* the room for the iPhone's own top bar was body's padding, which a fixed box doesn't see */
+@media(max-width:760px){html.sh .wrap{padding-top:calc(var(--st) + 78px)!important}}@media(min-width:761px){html.sh .wrap{padding-top:calc(var(--st) + 14px)!important}}
 </style>
 </head><body>
 <div class="wrap">
@@ -2682,4 +2684,4 @@ if(location.hostname==='localhost')window.__lv={_:LV._,D:()=>D,open:k=>openMU(D.
 
 }
 </script>
-<script>{const V='d6ed63c4',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>
+<script>{const V='18c94ed9',ck=()=>fetch('version.txt?'+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():V).then(v=>{if(v.trim()!==V&&document.getElementById('slipbtn').hidden&&document.getElementById('mu').hidden&&sessionStorage.v!==v){sessionStorage.v=v;location.replace('./?v='+v.trim())}}).catch(()=>{});ck();setInterval(()=>{if(!document.hidden)ck()},120000);let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else{ck();if(Date.now()-hid>60000&&document.getElementById('slipbtn').hidden)location.reload()}})}</script></body></html>

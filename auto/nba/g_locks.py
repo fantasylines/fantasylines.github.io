@@ -3,6 +3,7 @@
 poll(c)  looks at about 150 public leagues (10 small requests, once an hour, every 20 minutes right after games) and keeps when each lock was first seen
 run(c)   calls poll, and once a week, when a week is finished, grades today's numbers, the starting values and the learned ones on that week BEFORE it learns from it.
          The set with the best running score is the one the app gets. Standard library only.
+backs()  a better man taken out for the evening: how often he is back in the lineup when his own next game starts, and how late (back_() in nba.js).
 """
 import json, math, os, time, urllib.parse
 from datetime import datetime
@@ -33,6 +34,8 @@ KEYS = {
     'lkAW': (.65, .3, .8),                                                     # nothing known of a manager (a league's first week)
     'lkG': ([.985, .19, .5], [.95, .05, .3], [1.03, .35, 1]),                  # gain()
     'lkF': ([.009, .5], [0, -3], [.02, 3]),                                    # what his bar says about his score, habit().f
+    'lkB': (1, .15, 1.4),                                                      # a man taken out for the evening comes back this many times as often as min(.7, how awake the manager is)
+    'lkBh': ([.4, .55, .7, .85], [.02, .05, .1, .2], [.95, .97, .98, .99]),    # the share of those who come back that does so in the last 1.5, 3, 6 and 12 hours before his game
 }
 EVERY = 1200
 START = json.load(open(HERE + 'locks_start.json')) if os.path.exists(HERE + 'locks_start.json') else {}   # the best values of 12/30/2026 and how much they weigh
@@ -401,11 +404,15 @@ def poll(c, M=None):
                 r[min(7, int(h2 / .5) if h2 < 2 else 4 if h2 < 4 else 5 if h2 < 12 else 6 if h2 < 24 else 7)] += 1
         b['seen'][str(n)] = ' '.join(sorted(out))
     b['prev'] = int(now)
+    try:
+        awakes(c, M); say = '; ' + backs(c, M, b, R, L, SC, W)
+    except Exception as e:
+        say = f'; backs {type(e).__name__} {str(e)[:80]}'
     if 'lu' not in b and hour(now) >= 12 and datetime.fromtimestamp(now, ET).weekday() in (1, 2):   # the lineups of a Tuesday (a Wednesday at the latest), 40 leagues, against the ones that counted on Sunday
         b['lu'] = {str(n): {str(m['roster_id']): ' '.join(m.get('starters') or []) for m in R[i, wk]} for n, (i, _, _) in enumerate(L[:40]) if (i, wk) in R}; b['lat'] = int(now)
     if own:
         c.save(FILE, M)
-    return f"looked at {len(R)} leagues, {new} new locks, {b['n']} this week"
+    return f"looked at {len(R)} leagues, {new} new locks, {b['n']} this week{say}"
 
 
 def put(S, u, u2, f):
@@ -544,6 +551,8 @@ def learn(c, M, w):
     sp = speed(M, cur, w)
     M['x'] = {k: cur[k] for k in KEYS}; M['wk'] = w; M['use'] = pick(M['sc']['curve']); M['log'] = (M.get('log') or [])[-20:] + [[w, *(round(out[n][0], 5) for n in ('now', 'start', 'cur')), round(out['cur'][1] / out['cur'][2], 3), out['cur'][3]]]
     lineups(M, w, R, W, L, SC, H, use, XS['start'])
+    if M.get('bk'):
+        M['bk'] = {k: [round(x * .9, 2) for x in v] if isinstance(v, list) else round(v * .9, 2) for k, v in M['bk'].items()}
     return f"week {w}: {out['now'][3]} chances, log loss now {out['now'][0]:.4f} start {out['start'][0]:.4f} learned {out['cur'][0]:.4f}, said/real {out['now'][1] / out['now'][2]:.2f} {out['start'][1] / out['start'][2]:.2f} {out['cur'][1] / out['cur'][2]:.2f}, use {M['use']}{tm}{sp}, {time.time() - T0:.0f} s"
 
 
@@ -584,6 +593,83 @@ def team(XS, H, R, W, w, L, SC, use, M):
     cur['lkG'] = [round(v, 4) for v in clamp('lkG', [g[0] - d[0] * ma, g[1] + d[0], g[2]])]; cur['lkF'] = [round(v, 5) for v in clamp('lkF', [f[0] + d[1], f[1]])]
     M['useT'] = pick(M['sc']['team'], least=.002)
     return f", teams {len(D)} level {bias:.3f} use {M['useT']}"
+
+
+def awakes(c, M):
+    """How often each manager of the leagues looks at his team, from the last five finished weeks: the a that back_() goes by. Once a week."""
+    w = c.S['wk']
+    if M.get('Aw', {}).get('wk') == w:
+        return
+    L, SC = seed(c); W = {k: Week(c, c.S['y'], k) for k in range(max(1, w - 5), w)}; X = sets(M)['start']; B = Habit(X); H = {}
+    for (i, k), q in rows(c, [(i, k) for i, _, s0 in L for k in W if k >= s0 and W[k].ok], 30).items():
+        n = next(n for n, x in enumerate(L) if x[0] == i)
+        for r in q:
+            if r.get('starters'):
+                H.setdefault((n, r['roster_id']), {})[k] = W[k].chances(r, L[n][1], SC[L[n][1]])
+    A = {}
+    for (n, r), V in H.items():
+        G = [B.grid(V.get(w - j)) for j in range(1, 6)]
+        if any(G):
+            A[f'{n}.{r}'] = round(B.pair(B.post(G))[0], 3)
+    M['Aw'] = {'wk': w, 'a': A}
+
+
+BH = (1.5, 3, 6, 12)
+
+
+def backs(c, M, b, R, L, SC, W):
+    """One look. Somebody who starts no more, has a game left and is worth more than the one in his place: the app expects him back before that game. Open cases wait in b['bo'], what came of them is counted in M['bk']:
+    y = how many were back when their game started, e = how many the app expected, h = the hours before the game at which they were first seen back (BH, more)."""
+    now, st, op = c.now, b.setdefault('st', {}), b.setdefault('bo', []); K = M.setdefault('bk', {'n': 0, 'e': 0, 'y': 0, 'h': [0] * 5}); A = (M.get('Aw') or {}).get('a') or {}
+    P = (c.load('nba.json', {}) or {}).get('P') or {}; ch = lambda p: (((P.get(p) or {}).get('c') or [95])[0] or 0) / 100
+    cur = {(n, m['roster_id']): m for n, (i, _, _) in enumerate(L) for m in R.get((i, c.S['wk'])) or [] if m.get('starters')}
+    keep, done, seen = [], 0, {(x[0], x[1], x[2]) for x in op}
+    for x in op:                                                               # [league, roster, man, taken out at, his next tip, a, back at, how he was replaced]
+        m = cur.get((x[0], x[1]))
+        if not m:
+            if now - x[4] < 4 * 3600:
+                keep.append(x)
+            continue
+        here = x[2] in m['starters']; x[6] = (x[6] or now) if here else 0
+        if now < x[4]:
+            keep.append(x)
+        elif now - x[4] < 4 * 3600:
+            done += 1; K['n'] += 1; K['e'] = round(K['e'] + min(.7, x[5]), 3); K['y'] += here
+            if here:
+                K['h'][next((j for j, v in enumerate(BH) if x[4] - x[6] < v * 3600), 4)] += 1
+    def rest(p, k):
+        o = [(W.G[g]['t'], one(W.P.get(p, {}).get(g), SC[k]), g) for _, g in W.his(p) if g in W.G and W.G[g]['s'] == 0 and W.G[g]['t'] > now]
+        return [x for x in o if x[1]]
+    for (n, r), m in cur.items():
+        k, new = L[n][1], [str(p) for p in m['starters']]; old = (st.get(str(n)) or {}).get(str(r), '').split(); a = A.get(f'{n}.{r}', .53)
+        inn = [p for p in new if p not in old and p != '0']; lk = m.get('starters_games') or {}
+        for j, p in enumerate(old if old and a > .12 else []):
+            if p == '0' or p in new or not inn or (n, r, p) in seen or lk.get(p):
+                continue
+            q = new[j] if j < len(new) and new[j] in inn else inn[0]; Q = rest(p, k)
+            if any(W.G[g]['s'] == 1 for _, g in W.his(p) if g in W.G) or not Q or Q[0][0] - now > 36 * 3600 or ch(p) < .6 or lk.get(q):
+                continue
+            t1 = Q[0][0]; v = fu = plan([x[1] for x in Q], a) * ch(p) / .95; Y = rest(q, k); on_ = any(W.G[g]['s'] == 1 for _, g in W.his(q) if g in W.G)
+            if on_ or not Y:
+                continue                                                       # who is on the floor already, or has nothing left: other rules
+            qm = plan([x[1] for x in Y], a) * ch(q) / .95
+            if Y[0][0] < t1:
+                if t1 < Y[0][0] + 8640 + 1800:
+                    continue
+                y, _, sd = Y[0][1]; v += ch(q) * sum(w * max(0, y + sd * z - fu) for w, z in zip(ZW, Z17))
+            if v - qm > 1:
+                keep.append([n, r, p, int(now), int(t1), a, 0, q])
+        st.setdefault(str(n), {})[str(r)] = ' '.join(new)
+    b['bo'] = keep
+    return f'{done} men taken out settled, {len(keep)} open, {K["y"]} of {K["n"]} came back ({K["e"]:.0f} expected)'
+
+
+def backv(M):
+    """The app's guess counts as 25 expected comebacks, its guess of when as 20."""
+    K = M.get('bk') or {'n': 0, 'e': 0, 'y': 0, 'h': [0] * 5}; g = KEYS['lkBh'][0]; h = [20 * (v - u) + x for u, v, x in zip([0] + g, g + [1], K['h'])]; t = sum(h); o, s = [], 0
+    for v in h[:4]:
+        s += v; o.append(round(s / t, 3))
+    return {'lkB': round(clamp('lkB', (25 + K['y']) / (25 + K['e'])), 3), 'lkBh': clamp('lkBh', o)}
 
 
 def speed(M, cur, w):
@@ -631,7 +717,7 @@ def values(M):
             o[k] = clamp(k, XS[u][k]) if k != 'lkP' else XS[u][k]
     if not START:
         o = {k: v[0] for k, v in KEYS.items()}
-    return o
+    return {**o, **backv(M)}
 
 
 def run(c):

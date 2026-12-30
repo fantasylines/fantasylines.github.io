@@ -161,12 +161,12 @@ def games(J, L):
         J['G'][x['game_id']] = {'t': x['start_time'] / 1000, 'd': x['date'], 's': s, 'l': round(left, 3), 'a': m['away_team']['team'], 'h': m['home_team']['team'], 'sc': [m['away_team'].get('points') or 0, m['home_team'].get('points') or 0]}
 
 
-def cbs(wk):
+def cbs(wk, y):
     """Per-game numbers from CBS Sports' own weekly projections: {key name: [team or '', per stat]}; the site counts its weeks one ahead of Sleeper's."""
     def one(a):
         pos, w, pg = a
         try:
-            t = get(f'https://www.cbssports.com/fantasy/basketball/stats/{pos}/2026/{w}/projections/' + (f'?page={pg}' if pg > 1 else ''), 40, False)
+            t = get(f'https://www.cbssports.com/fantasy/basketball/stats/{pos}/{y}/{w}/projections/' + (f'?page={pg}' if pg > 1 else ''), 40, False)
         except Exception:
             return a, []
         tb = t[t.find('<table'):t.rfind('</table>')]
@@ -1368,7 +1368,7 @@ def run(full):
     I = load('inj.json'); C = load('cbs.json'); K = load('kalshi.json')
     with cf.ThreadPoolExecutor(4) as ex:
         a = ex.submit(tryit, 'inj.json', lambda: injuries(now, S), I) if f('inj.json') > 40 else None
-        b = ex.submit(tryit, 'cbs.json', lambda: cbs(S['wk']), C) if f('cbs.json') > 3000 else None
+        b = ex.submit(tryit, 'cbs.json', lambda: cbs(S['wk'], S['y']), C) if f('cbs.json') > 3000 else None
         c = ex.submit(tryit, 'kalshi.json', lambda: kalshi([*KS, *KX]), K) if on or f('kalshi.json') > 100 else None
         ex.submit(tryit, 'lu.json', lineups_com, None) if f('lu.json') > 1500 else None
         d = ex.submit(tryit, 'sl.json', sleeper_lines, None) if f('sl.json') > 25 else None

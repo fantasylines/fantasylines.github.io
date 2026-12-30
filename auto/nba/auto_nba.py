@@ -9,7 +9,7 @@ nba.json: {at, wk, src, P: {player id: {r: [ratio to Sleeper's projection per st
            i: [chance next game, chance later, words, back date, source], lv: {game id: [rest of the game per stat]}}}, G: {game id: {...}}}
 Only numbers a visitor could read on the sources' own pages. Written for basketball leagues of any scoring: no fantasy points in here.
 """
-import concurrent.futures as cf, datetime as dt, gzip, html, json, math, os, re, subprocess, sys, time, unicodedata, urllib.error, urllib.request
+import concurrent.futures as cf, datetime as dt, gzip, html, importlib, json, math, os, re, subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from zoneinfo import ZoneInfo
 W = os.environ.get('NBA_W', '/tmp/nba_pull/')
 HERE = os.path.dirname(os.path.abspath(__file__)) + '/'
@@ -18,6 +18,7 @@ try:
     import pricers as PZ   # the twenty pricing seats; without them the blend goes on alone
 except Exception as e:
     PZ = None; print('pricers:', type(e).__name__, str(e)[:100])
+import injury as IJ   # what an injury note is worth, and how to read them
 ET = ZoneInfo('America/New_York')
 SL, KA = 'https://api.sleeper.app/', 'https://api.elections.kalshi.com/trade-api/v2/'
 STATS = ('pts', 'reb', 'ast', 'tpm', 'stl', 'blk', 'to', 'dd')
@@ -247,8 +248,129 @@ WORDS = [(p, re.compile(r, re.I)) for p, r in (
     (.98, r"\b(?:will play|cleared|good to go|available (?:to play|(?:for )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)|not on (?:the )?injury report|off (?:the )?injury report|will (?:return|start|suit up)|is starting|(?:officially|deemed) available|returns? (?:to action|mon|tues|wednes|thurs|fri|satur|sun))"))]
 
 
-def injuries(now):
-    """{key name: [[source, chance for the next game or None, back on (date) or '', words, unix time]]}"""
+def notes(S, now):
+    """RotoWire's and FantasyPros' notes about every player, by way of Sleeper's app, with the minute they came out: {player id: [[source, kind, day it speaks about, unix time, weeks, body part]]}.
+    Whoever plays within 40 hours is looked up every time (one second for 300 players), everybody else every ten minutes."""
+    H, t0 = load('notes.json'), now.timestamp()
+    if H.get('v') != 1:
+        H = {'v': 1, 'all': 0, 'P': {}}
+    soon = {t for x in S['G'].values() if x['s'] == 0 and x['t'] < t0 + 40 * 3600 for t in (x['a'], x['h'])}
+    full = t0 - H['all'] > 600
+    ids = [i for i, p in S['P'].items() if i in S['pr'] or p[2] or i in H['P']]
+    if not full:
+        ids = [i for i in ids if S['P'].get(i, ['', ''])[1] in soon]
+    n = 40 if not H['P'] else 12 if full else 4
+
+    def one(b):
+        q = 'query n { ' + ' '.join(f'p{i}: get_player_news(sport: "nba", player_id: "{i}", limit: {n}){{ metadata published source }}' for i in b) + ' }'
+        return (get(SL + 'graphql?' + urllib.parse.urlencode({'query': q}), 15).get('data') or {}).items()
+    got = 0
+    with cf.ThreadPoolExecutor(4) as ex:
+        for D in ex.map(one, [ids[a:a + 20] for a in range(0, len(ids), 20)]):
+            for k, L in D:
+                got += 1
+                R = {(r[0], r[3]): r for r in H['P'].get(k[1:], [])}
+                for x in L or []:
+                    m, t, src = x.get('metadata') or {}, int(x['published'] / 1000), {'rotowire': 'RotoWire', 'fantasy_pros': 'FantasyPros'}.get(x['source'], str(x['source']).title())
+                    head, text = m.get('title') or '', m.get('description') or ''
+                    if t < t0 - 120 * 86400 or (src, t) in R:
+                        continue
+                    kind, d, w = IJ.read(head.split(' - ', 1)[-1] if src == 'RotoWire' else head, text, t)
+                    part = re.search(r'\(([a-z][a-z /-]{2,24})\)', text) or re.search(r'\(([a-z][a-z /-]{2,24})\)', head)
+                    if kind and kind != 'gl' and (t > t0 - 9 * 86400 or kind in ('weeks', 'season', 'a')):
+                        R[(src, t)] = [src, kind, d, t, w, part[1] if part else '']
+                H['P'][k[1:]] = sorted(R.values(), key=lambda r: r[3])[-14:]
+    if got < len(ids) * .8:
+        raise RuntimeError(f'only {got} of {len(ids)} players')
+    H['P'] = {i: L for i, L in H['P'].items() if L}
+    if full:
+        H['all'] = t0
+    save('notes.json', H)
+    return H['P']
+
+
+def official(S, now):
+    """The NBA's own injury report: {'at', 'T': {'day|team': since}, 'R': {'name|day': [status, since, reason]}}. A new PDF comes out every 15 minutes."""
+    H, t = load('off.json'), now.timestamp()
+    if H.get('at') == int(t // 900) * 900:
+        return H
+    try:
+        import pypdf  # noqa
+    except ImportError:   # GitHub's machine doesn't have it
+        d = '/tmp/pydf'
+        if d not in sys.path:
+            sys.path.insert(0, d)
+        if not os.path.exists(d + '/pypdf'):
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--target', d, 'pypdf==7.4.2'], timeout=60, capture_output=True)
+            importlib.invalidate_caches()
+    names = {p[0] for p in S['P'].values()}
+    for a in range(3):
+        q = t - 900 * a
+        if H.get('at', 0) >= int(q // 900) * 900:
+            return H
+        try:
+            b = urllib.request.urlopen(urllib.request.Request(IJ.report_url(q), headers={'User-Agent': 'Mozilla/5.0'}), timeout=12).read()
+            break
+        except urllib.error.HTTPError as e:   # 403: not out yet
+            if e.code not in (403, 404) or a == 2:
+                raise
+    R, T = IJ.report(b, names, nk)
+    if not T:
+        raise RuntimeError('empty report')
+    at = int(q // 900) * 900; old = H.get('R', {}); N = {}
+    for n, s, d, why in R:
+        o = old.get(f'{n}|{d}')
+        N[f'{n}|{d}'] = [s, o[1] if o and o[0] == s else at, why]
+    H = {'at': at, 'T': {f'{d}|{t}': H.get('T', {}).get(f'{d}|{t}', at) for d, t in T}, 'R': N}
+    save('off.json', H)
+    return H
+
+
+def writers(S, now):
+    """Reporters and news accounts on Bluesky, read once a minute: {player id: [[source, kind, day, unix time, 0, '']]}, kept for two days."""
+    H, t0 = load('bsky.json'), now.timestamp()
+    if t0 - H.get('at', 0) < 55:
+        return H['P']
+    full, last = {}, {}
+    for i, p in S['P'].items():
+        full.setdefault(p[0], i)
+    for tm in set(IJ.WRITERS.values()) - {''}:
+        L = [(p[0].split(), i) for i, p in S['P'].items() if p[1] == tm and p[0]]
+        c = {}
+        for w, i in L:
+            c.setdefault(w[-1], []).append(i)
+            if len(w) > 1 and len(w[0]) > 4:
+                c.setdefault(w[0], []).append(i)
+        last[tm] = {k: v[0] for k, v in c.items() if len(v) == 1 and len(k) > 2}
+
+    def one(h):
+        r = get(f'https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor={h}.bsky.social&limit={30 if not H else 8}&filter=posts_no_replies', 12)
+        o = []
+        for x in r.get('feed', []):
+            if not x.get('reason'):
+                t = dt.datetime.fromisoformat(re.sub(r'\.\d+', '', x['post']['indexedAt']).replace('Z', '+00:00')).timestamp()
+                if t > t0 - 2 * 86400:
+                    o += [(i, [h, k, d, int(t), 0, '']) for i, k, d in IJ.post(x['post']['record'].get('text') or '', t, nk, full, last.get(IJ.WRITERS[h], {}))]
+        return o
+    P, bad = H.get('P', {}), 0
+    with cf.ThreadPoolExecutor(8) as ex:
+        for f in [ex.submit(one, h) for h in IJ.WRITERS]:
+            try:
+                for i, r in f.result():
+                    L = P.setdefault(i, [])
+                    if not any(y[0] == r[0] and y[3] == r[3] for y in L):
+                        L.append(r)
+            except Exception:
+                bad += 1
+    if bad > len(IJ.WRITERS) / 2:
+        raise RuntimeError(f'{bad} accounts failed')
+    P = {i: v for i, L in P.items() for v in [sorted((r for r in L if r[3] > t0 - 2 * 86400), key=lambda r: r[3])] if v}
+    save('bsky.json', {'at': t0, 'P': P})
+    return P
+
+
+def injuries(now, S):
+    """P: {key name: [[source, chance for the next game or None, back on (date) or '', words, unix time]]}, N: {player id: the notes in order of time}"""
     O, ok = {}, []
     add = lambda n, *r: O.setdefault(nk(n), []).append(list(r))
 
@@ -271,6 +393,9 @@ def injuries(now):
                 p = .02 if s == 'Out' or 'uspen' in s else .15 if s == 'Doubtful' else .55
                 h = next((q for q, r in WORDS if r.search(say)), None)
                 add(x['athlete']['displayName'], 'ESPN', p if s != 'Day-To-Day' or h is None else h, d.get('returnDate') or '', (d.get('type') or '').lower(), at)
+                k, on, wk = IJ.read(say, '', at)
+                if k and k != 'gl':
+                    say_.append((nk(x['athlete']['displayName']), ['ESPN', k, on, int(at), wk, (d.get('type') or '').lower()]))
         ok.append('ESPN')
 
     def wire():
@@ -289,13 +414,44 @@ def injuries(now):
                         p, on = .5, None   # left a game hurt: nobody knows yet about the next one
                     add(html.unescape(who), 'RotoWire', p, '', html.unescape(head)[:60], at, on.isoformat() if on and dd is not None else '')
         ok.append('RotoWire')
-    with cf.ThreadPoolExecutor(3) as ex:
-        for f in [ex.submit(g) for g in (page, espn, wire)]:
+
+    def sleepers():
+        N.update({i: list(L) for i, L in notes(S, now).items()})
+        ok.extend(('RotoWire', 'FantasyPros'))
+
+    def nba():
+        OF.update(official(S, now)); ok.append('NBA report')
+
+    def sky():
+        BS.update(writers(S, now)); ok.append('Bluesky')
+    N, OF, BS, say_ = {}, {}, {}, []
+    with cf.ThreadPoolExecutor(5) as ex:
+        for f in [ex.submit(g) for g in (page, espn, sleepers, nba, sky)]:
             try:
                 f.result()
             except Exception as e:
                 print('injuries', type(e).__name__, str(e)[:80])
-    return {'ok': ok, 'at': now.timestamp(), 'P': O}
+    if not N:   # Sleeper's notes don't answer: RotoWire's headlines from CBS, and the last notes we have
+        N = load('notes.json').get('P', {})
+        try:
+            wire()
+        except Exception as e:
+            print('injuries', type(e).__name__, str(e)[:80])
+    ID = {}
+    for i, p in S['P'].items():
+        ID.setdefault(p[0], []).append(i)
+    for n, r in say_:
+        for i in ID.get(n, []) if len(ID.get(n, [])) == 1 else []:
+            N.setdefault(i, []).append(r)
+    if not OF:   # the last one we have, as long as it isn't old
+        OF = load('off.json')
+    for i, L in (BS or {}).items():
+        p = S['P'].get(i)
+        for r in L if p else []:   # a reporter is first by up to a quarter of an hour. Once the league's list of 45 minutes later doesn't say so, he was wrong or read wrong
+            t = OF.get('T', {}).get(f'{r[2]}|{p[1]}')
+            if r[1] == 'exit' or not t or now.timestamp() - r[3] < 2700:
+                N.setdefault(i, []).append(['Bluesky', *r[1:]])
+    return {'ok': sorted(ok), 'at': now.timestamp(), 'P': O, 'N': N, 'O': OF if now.timestamp() - OF.get('at', 0) < 3 * 3600 else {}}
 
 
 NICK = dict(zip('hawks nets celtics hornets bulls cavaliers cavs mavericks mavs nuggets pistons warriors rockets pacers clippers lakers grizzlies heat bucks timberwolves pelicans knicks thunder magic 76ers sixers suns blazers kings spurs raptors jazz wizards'.split(),
@@ -609,7 +765,7 @@ def blend(S, B, K, C, I, GR=None, F=None, own=None):
         up = [g for g in order if S['G'][g]['s'] == 0]
         if up:
             c = [chance(S, I, i, S['G'][g], M.get((i, up[0]))) for g in up[:6]]
-            if min(x[0] for x in c) < .945 or max(x[0] for x in c) > .955:
+            if S['_ch'][i][2] or c[0][0] < .9:   # nobody says anything about him: healthy, the app's own .95
                 o['i'] = [{g: x[0] for g, x in zip(up, c)}, c[0][1], c[0][2]]
             if Z:
                 Z.see('injuries', 'i' in o)
@@ -688,46 +844,64 @@ def _z(p):
 
 
 def chance(S, I, i, g, mk=None):
-    """How likely he plays in that game: (chance, words, source). The newest report counts; a date to be back beats everything; books with his line up expect him."""
+    """How likely he plays in that game: (chance, words, source). The newest note about his next game counts, with what such notes were worth this season (injury.py); the lists of CBS, ESPN and
+    Sleeper fill in where nobody wrote one, and give the date to be back; books with his line up expect him."""
     nm, tm, tag, part = S['P'][i][:4]
-    now = time.time()
-    first = min((x['t'] for x in S['G'].values() if x['s'] == 0 and tm in (x['a'], x['h'])), default=0)
-    nxt, days = g['t'] <= first + 3600, max(0, (g['t'] - now) / 86400)
-    d1 = min((x['d'] for x in S['G'].values() if x['s'] == 0 and tm in (x['a'], x['h'])), default='')
-    rows = sorted((r for r in I.get('P', {}).get(nm, []) if r[1] is not None and not (len(r) > 5 and r[5] and r[5] != d1)), key=lambda r: -r[4])
-    p, why, src = .95, '', ''
-    t = tag.lower()
-    pl = S.get('played', {}).get(i, 0)
-    did = pl and pl >= max((x['t'] for x in S['G'].values() if x['s'] == 2 and tm in (x['a'], x['h'])), default=0) - 60   # he played in his team's last game
-    rows = [r for r in rows if not (did and r[4] < pl + 2 * 3600 and not r[2])]   # a doubt from before that game is settled
-    if t in ('dtd', 'gtd', 'questionable') and did:
-        p, why, src = .85, part.lower(), 'Sleeper'
-    elif t:
-        p = {'out': .02, 'ir': 0., 'sus': .02, 'na': .02, 'doubtful': .15, 'questionable': .55, 'gtd': .55, 'dtd': .6, 'ofs': 0., 'cov': .1}.get(t, .6)
-        why, src = part.lower(), 'Sleeper'
-    fresh = [r for r in rows if r[4] > now - 40 * 3600 or r[0] != 'RotoWire']
-    back = max((r[2] for r in fresh if r[2] and r[0] != 'RotoWire'), default='')
-    if fresh:
-        a = fresh[0]
-        ps = [r[1] for r in fresh if r[4] > a[4] - 6 * 3600]   # reports from the same half day: the middle one
-        x = sorted(ps)[len(ps) // 2]
-        p = x if a[0] == 'RotoWire' or not t else min(p, x) if x < .1 or p < .1 else (p + x) / 2
-        why = next((r[3] for r in fresh if r[0] != 'RotoWire' and r[3]), why) or why
-        src = a[0]
-    n, ret = max((len(v) for v in (mk or {}).values()), default=0), False
-    d = g['d']
-    if back == '2099-01-01':
+    now, C = time.time(), S.setdefault('_ch', {})
+    if i not in C:
+        ups = sorted((x['t'], x['d']) for x in S['G'].values() if x['s'] == 0 and tm in (x['a'], x['h']))
+        gone = sorted({x['t'] for x in S['G'].values() if x['s'] == 2 and tm in (x['a'], x['h'])} | set(S.get('tips', {}).get(tm, [])))
+        pl = S.get('played', {}).get(i, 0)
+        sat = min(9, sum(t > pl + 60 for t in gone)) if S.get('played') else 0
+        N = I.get('N', {}).get(i, [])
+        F = I.get('O') or {}; off = None
+        if ups and F.get('at', 0) > now - 3 * 3600:
+            off = (F['R'].get(f'{nm}|{ups[0][1]}') or [None])[:2]
+            if not off[0]:
+                off = ['clear', F['T'][f'{ups[0][1]}|{tm}']] if f'{ups[0][1]}|{tm}' in F['T'] else None
+        P, k = IJ.outlook(N, now, [t for t, _ in ups], gone[-1] if gone else 0, sat, off)
+        said = next((r for r in reversed(sorted(N, key=lambda r: r[3])) if r[1] == k and r[3] <= now), None) if k else None
+        if off and off[0] == k:
+            said = ['NBA report', k, ups[0][1], off[1], 0, F['R'][f'{nm}|{ups[0][1]}'][2]]
+        d1, lt = ups[0][1] if ups else '', gone[-1] if gone else 0
+        L = [r for r in I.get('P', {}).get(nm, []) if r[1] is not None and r[0] != 'FantasyPros' and not (len(r) > 5 and r[5] and r[5] != d1)]
+        L = sorted((r for r in L if not (not sat and pl and r[4] < pl + 7200 and not r[2])), key=lambda r: -r[4])   # a doubt from before a game he played is settled
+        back = max((r[2] for r in L if r[2] and r[0] != 'RotoWire'), default='')
+        why = next((r[3] for r in L if r[0] != 'RotoWire' and r[3]), '') or (said[5] if said and len(said) > 5 else '') or (part.lower() if tag else '')
+        src = said[0] if said else L[0][0] if L else 'Sleeper' if tag else ''
+        t = tag.lower(); pt = {'out': .02, 'ir': 0., 'sus': .02, 'na': .02, 'doubtful': .08, 'questionable': .59, 'gtd': .59, 'dtd': .6, 'ofs': 0., 'cov': .1}.get(t, .6) if t else None
+        if P and k in ('', 'sat', 'bench', 'weeks') and not (off and k in ('', 'bench')):   # no note about the next game: what the lists say
+            ps = [r[1] for r in L if r[4] > L[0][4] - 6 * 3600] if L else []
+            x = sorted(ps)[len(ps) // 2] if ps else None
+            if k == '':
+                p = x if x is not None else pt if pt is not None and pt < .1 else .85 if pt is not None else None
+                if p is not None and p < P[0]:
+                    f = IJ.LATER['q' if p > .3 else 'd'] if p > .05 else IJ.OUT2[0]
+                    P = [p] + [f[min(n, 4)] for n in range(len(P) - 1)]
+            elif k in ('sat', 'bench'):
+                q = min((z for z in (x, pt) if z is not None), default=None)
+                if q is not None:
+                    if k == 'bench':
+                        P, k = [q] + list(IJ.GONE[2][1:])[:len(P) - 1], 'sat'
+                    P[0] = q if q < .1 else (q + P[0]) / 2
+        C[i] = [t for t, _ in ups], P, k, back, why, src
+    T, P, k, back, why, src = C[i]
+    if g['t'] not in T:
+        return .95, why, src
+    n = T.index(g['t']); p, d = P[n], g['d']
+    if back == '2099-01-01' and not (n == 0 and k in ('a', 'p')):
         return 0., why, src
-    if back and d < back and not (fresh and fresh[0][0] == 'RotoWire' and fresh[0][1] > .9):
-        p = min(p, .03)
-    elif back and p < .5 and d >= back:
-        p, ret = min(.8, .5 + .1 * (dt.date.fromisoformat(d) - dt.date.fromisoformat(back)).days), True
-    if n >= 4:
-        p = max(p, .85 if p >= .5 else .7 if p > .1 else .4) if nxt or not back or d >= back else p   # 94 in 100 players with five books' lines at the tip played
-    if not nxt and not ret and (not back or d >= back):   # later games: some of the doubt is gone by then
-        gap = days - max(0, (first - now) / 86400)
-        p = max(p, .95 - (.95 - p) * (.8 if p < .1 else .55) ** max(.6, gap / 1.5))
-    return round(max(0, min(.97, p)), 2), why, src
+    ret = False
+    if back and not (k in ('a', 'p')):
+        if d < back:
+            p = min(p, .03 if k != 'q' or n else p)
+        elif n and k in ('', 'sat', 'o', 'weeks'):
+            p, ret = (p + min(.8, .5 + .1 * (dt.date.fromisoformat(d) - dt.date.fromisoformat(back)).days)) / 2, True
+    if max((len(v) for v in (mk or {}).values()), default=0) >= 4 and (n == 0 or not back or d >= back):
+        p = max(p, (.85 if p >= .5 else .7 if p > .1 else .4) if n == 0 else p)   # 94 in 100 players with five books' lines at the tip played
+    if n:
+        p = min(.95, p * 1.03)   # the app counts on .95 from a healthy man's later games where it is .92, so everybody else's go up as much
+    return round(max(0, min(.99, p)), 2), why, src
 
 
 SKIP = re.compile(r'^(q\d|h\d|ot|pts_|pos_|rank|min|plus|gp|gs|reb_ast|blk_stl)')
@@ -969,23 +1143,23 @@ def run(full):
         fails.append('lineups: ' + type(e).__name__)
     fin = sum(x['s'] == 2 for x in S['G'].values())
     old = load('played.json')
-    if old.get('n') != [S['wk'], fin]:
+    if old.get('n') != [S['wk'], fin, 2]:
         try:
-            o = {}
+            o, tips = {}, {}
             for w in {max(1, S['wk'] - 1), S['wk']}:
                 for x in get(f"{SL}stats/nba/{S['y']}/{w}?season_type=regular", 40):
                     if (x.get('stats') or {}).get('sp'):
-                        t = dt.datetime.fromisoformat(x['date']).replace(hour=12, tzinfo=ET).timestamp()
-                        t = (S['G'].get(x['game_id']) or {}).get('t', t); o[x['player_id']] = max(o.get(x['player_id'], 0), t)
-            old = {'n': [S['wk'], fin], 'P': o}; save('played.json', old)
+                        t = dt.datetime.fromisoformat(x['date']).replace(hour=21, tzinfo=ET).timestamp()
+                        t = (S['G'].get(x['game_id']) or {}).get('t', t); o[x['player_id']] = max(o.get(x['player_id'], 0), t); tips.setdefault(x.get('team') or '', set()).add(t)
+            old = {'n': [S['wk'], fin, 2], 'P': o, 'T': {k: sorted(v) for k, v in tips.items() if k}}; save('played.json', old)
         except Exception as e:
             fails.append('played: ' + type(e).__name__)
-    S['played'] = old.get('P', {})
+    S['played'], S['tips'] = old.get('P', {}), old.get('T', {})
     B = lines()
     f = lambda n: t0 - os.path.getmtime(W + n) if os.path.exists(W + n) else 1e9
     I = load('inj.json'); C = load('cbs.json'); K = load('kalshi.json')
     with cf.ThreadPoolExecutor(4) as ex:
-        a = ex.submit(tryit, 'inj.json', lambda: injuries(now), I) if f('inj.json') > 40 else None
+        a = ex.submit(tryit, 'inj.json', lambda: injuries(now, S), I) if f('inj.json') > 40 else None
         b = ex.submit(tryit, 'cbs.json', lambda: cbs(S['wk']), C) if f('cbs.json') > 3000 else None
         c = ex.submit(tryit, 'kalshi.json', lambda: kalshi([*KS, 'KXNBATEAMTOTAL']), K) if on or f('kalshi.json') > 100 else None
         d = ex.submit(tryit, 'sl.json', sleeper_lines, None) if f('sl.json') > 25 else None

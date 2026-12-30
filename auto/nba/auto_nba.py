@@ -31,6 +31,7 @@ SL, KA = 'https://api.sleeper.app/', 'https://api.elections.kalshi.com/trade-api
 STATS = ('pts', 'reb', 'ast', 'tpm', 'stl', 'blk', 'to', 'dd')
 MK = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'threes': 'tpm', 'steals': 'stl', 'blocks': 'blk', 'points-assists-rebounds': 'pra', 'double-double': 'dd'}
 KS = {'KXNBAPTS': 'pts', 'KXNBAREB': 'reb', 'KXNBAAST': 'ast', 'KXNBA3PT': 'tpm', 'KXNBASTL': 'stl', 'KXNBABLK': 'blk'}
+KX = ('KXNBATEAMTOTAL', 'KXNBASPREAD', 'KXNBATOTAL', 'KXNBAPRA', 'KXNBA2D')
 # spread of one game around its mean: a*m + b*m*m, fitted on 1,900 closing lines from December 2026
 PHI = {'pts': (1., .155), 'reb': (1., .06), 'ast': (1., .035), 'tpm': (1., .03), 'stl': (1., .08), 'blk': (1., .15), 'pra': (1., .10),
        'pts*': (3.47, 0.), 'reb*': (1.42, 0.), 'ast*': (1.17, 0.), 'tpm*': (1.07, .057), 'stl*': (1.28, 0.), 'blk*': (1.07, 0.)}   # with a star: what is left of a running game
@@ -684,6 +685,18 @@ def market(S, B, K, who):
                 if z:
                     x = min(rows, key=lambda r: abs(r[1] - .5))
                     M.setdefault((i, g), {}).setdefault(k, {})['Kalshi'] = (z[0], x[0], x[1])
+    pr = {}
+    for s in ('KXNBAPRA', 'KXNBA2D'):   # points + rebounds + assists, and double-doubles
+        for _, e, n, line, p, w in K.get(s, []):
+            g = ka.get(kd(e)); i = g and S['G'][g]['s'] == 0 and who(n, (S['G'][g]['a'], S['G'][g]['h']))
+            if i and s == 'KXNBA2D' and w <= .061:
+                M.setdefault((i, g), {}).setdefault('dd', {})['Kalshi'] = (p, .5, p)
+            elif i and s == 'KXNBAPRA':
+                pr.setdefault((i, g), []).append((line, p, w))
+    for (i, g), rows in pr.items():
+        z = ladder(rows, 'pra')
+        if z:
+            x = min(rows, key=lambda r: abs(r[1] - .5)); M.setdefault((i, g), {}).setdefault('pra', {})['Kalshi'] = (z[0], x[0], x[1])
     return M, L
 
 
@@ -872,6 +885,16 @@ def totals(S, B, K):
         d = (f"20{e[:2]}-{MON[e[2:5].title()]:02d}-{e[5:7]}", e[7:])
         if d in ka and w <= .1 and .08 < p < .92:
             T.setdefault((ka[d][0], t.split('-')[-1][:3]), []).append((line, p, w))
+    U = {}   # who wins by how much and how many points both score, on Kalshi: always minutes fresher than the books' pages
+    for s in ('KXNBASPREAD', 'KXNBATOTAL'):
+        for t, e, n, line, p, w in K.get(s, []):
+            d = (f"20{e[:2]}-{MON[e[2:5].title()]:02d}-{e[5:7]}", e[7:])
+            if d in ka and w <= .06 and .1 < p < .9:
+                i, g = ka[d]; l = math.sqrt(max(.05, g['l'] if g['s'] else 1))
+                if s == 'KXNBATOTAL':
+                    U.setdefault(i, {}).setdefault('t', []).append((line + 18 * l * _z(p), p * (1 - p) / (w + .01)))
+                else:
+                    x = line + 13 * l * _z(p); U.setdefault(i, {}).setdefault('s', []).append((x if t.split('-')[-1][:3] == g['h'] else -x, p * (1 - p) / (w + .01)))
     R = {}
     med = lambda v: sorted(v)[len(v) // 2] if len(v) % 2 else sum(sorted(v)[len(v) // 2 - 1:len(v) // 2 + 1]) / 2
     for i, g in S['G'].items():
@@ -888,6 +911,10 @@ def totals(S, B, K):
                 z.append(sum(a * b for a, b in x) / sum(b for _, b in x))
         if len(z) == 2:
             k.append((z[0], z[1], 3))
+        y = U.get(i, {})
+        if len(y.get('t', [])) > 1 and len(y.get('s', [])) > 1:
+            t, h = [sum(a * b for a, b in y[q]) / sum(b for _, b in y[q]) for q in 'ts']
+            k.append(((t - h) / 2, (t + h) / 2, 2))
         if k:
             n = sum(x[2] for x in k)
             R[i] = [sum(x[0] * x[2] for x in k) / n, sum(x[1] * x[2] for x in k) / n, n]
@@ -1291,7 +1318,7 @@ def run(full):
     with cf.ThreadPoolExecutor(4) as ex:
         a = ex.submit(tryit, 'inj.json', lambda: injuries(now, S), I) if f('inj.json') > 40 else None
         b = ex.submit(tryit, 'cbs.json', lambda: cbs(S['wk']), C) if f('cbs.json') > 3000 else None
-        c = ex.submit(tryit, 'kalshi.json', lambda: kalshi([*KS, 'KXNBATEAMTOTAL']), K) if on or f('kalshi.json') > 100 else None
+        c = ex.submit(tryit, 'kalshi.json', lambda: kalshi([*KS, *KX]), K) if on or f('kalshi.json') > 100 else None
         d = ex.submit(tryit, 'sl.json', sleeper_lines, None) if f('sl.json') > 25 else None
         if f('cal.json') > 80000:
             tryit('cal.json', lambda: calibrate(S), None)

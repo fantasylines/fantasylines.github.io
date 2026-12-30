@@ -39,8 +39,8 @@ PICKEM = {'PrizePicks': .25, 'OG': .4, 'Underdog': .6, 'Betr': .6, 'Fliff': .7, 
 WM = .87   # weight of the books when at least four of them have a line (1,833 closing lines from December 2026, seed.json); the rest is shared by the projections
 
 
-def get(url, limit=20, js=True):
-    q = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Accept-Encoding': 'gzip'})
+def get(url, limit=20, js=True, ua='Mozilla/5.0'):
+    q = urllib.request.Request(url, headers={'User-Agent': ua, 'Accept-Encoding': 'gzip'})
     with urllib.request.urlopen(q, timeout=limit) as r:
         b = r.read()
         if r.headers.get('Content-Encoding') == 'gzip':
@@ -192,6 +192,29 @@ def cbs(wk):
             for n, tm, v, g in rows:
                 O.setdefault(str(w), {}).setdefault(n, [tm, v])
     return O
+
+
+LUW = {'pts': .1, 'reb': .4, 'ast': .1, 'stl': .25, 'blk': .15}   # what Lineups.com's projection counts next to Sleeper's and CBS's: 60 players against the books' numbers of 12/30; grade() moves it with every game
+
+
+def lineups_com():
+    """Lineups.com's projection for each player of today's games, from its public page: {'L': {key name: [team, opponent, per stat]}}. A failed look keeps the last one and waits as long as a good one."""
+    old, now = load('lu.json'), int(time.time())
+    try:
+        t = get('https://www.lineups.com/nba/nba-fantasy-basketball-projections/', 25, False, 'lines-reader/1.0')
+        m = re.search(r'<script type="application/json" data-sdw-ssr-state class="sc-sports-projections"[^>]*>(.*?)</script>', t, re.S)
+        L, ab = {}, {'NO': 'NOP', 'NY': 'NYK', 'GS': 'GSW', 'SA': 'SAS', 'PHO': 'PHX', 'WSH': 'WAS', 'UTAH': 'UTA'}
+        for p in json.loads(m[1])['data']['players']:
+            q = p['raw']
+            try:
+                L[nk(p['name'])] = [ab.get(p['team'], p['team']), ab.get(p['opponent'], p['opponent']), {k: round(float(q[n]), 2) for k, n in (('pts', 'points'), ('reb', 'rebounds'), ('ast', 'assists'), ('stl', 'steals'), ('blk', 'blocks'))}]
+            except (KeyError, TypeError, ValueError):
+                pass
+        if len(L) < 15:
+            raise ValueError(f'{len(L)} players')
+        return {'at': now, 'L': L}
+    except Exception as e:
+        return {'at': old.get('at', 0), 'L': old.get('L', {}), 'err': f'{type(e).__name__} {str(e)[:60]}'}
 
 
 BOOKMAX = '170000'
@@ -743,6 +766,15 @@ def blend(S, B, K, C, I, GR=None, F=None, own=None):
             i = who(n, (tm,) if tm else None)
             if i:
                 cb.setdefault(i, {})[w] = v
+    lu, lx, U = load('lu.json'), {}, {}
+    for n, (tm, op, v) in (lu.get('L', {}) if lu.get('at', 0) > now - 8 * 3600 else {}).items():
+        i = who(n, (tm,)); g = i and min((g for g, x in S['G'].items() if x['s'] == 0 and {x['a'], x['h']} == {tm, op} and x['t'] - now < 30 * 3600), key=lambda g: S['G'][g]['t'], default=None)
+        if g:
+            U[i, g] = v
+    UF = {}
+    for k in LUW:   # its level against Sleeper's, so that only who gets more and who gets less counts
+        q = sorted((S['pr'][i][g][STATS.index(k)] / v[k] for (i, g), v in U.items() if g in S['pr'].get(i, {}) and v[k] > (3 if k in ('pts', 'reb', 'ast') else .5)))
+        UF[k] = max(.8, min(1.2, q[len(q) // 2])) if len(q) > 14 else 0
     P, used, log = {}, {}, {}
     Z = PZ and PZ.Board(PZ.weights(GR))
     plain, own = {}, {} if own is None else own
@@ -764,6 +796,9 @@ def blend(S, B, K, C, I, GR=None, F=None, own=None):
                     if Z and Z.group(k):
                         Z.see(f'{Z.group(k)}: projections', y != v[j])
                     a = a * (1 - wg.get('cbs', .2)) + y * wg.get('cbs', .2)
+                if (i, g) in U and UF.get(k) and s[0] >= 4:
+                    y = max(.6 * a, min(1.5 * a + .3, U[i, g][k] * UF[k] * f)); lx.setdefault((i, g), {})[k] = [round(y, 3), round(a, 3)]
+                    a += (y - a) * (wg.get('lu') or LUW).get(k, 0)
                 z.append(a)
             plain.setdefault(i, {})[g] = z
             if Z and F:   # the own-call seats and the double-double seat
@@ -815,7 +850,7 @@ def blend(S, B, K, C, I, GR=None, F=None, own=None):
                         q = w * m[k][0] + (1 - w) * z[j]
                         if tn('lvl_' + k, 0):
                             q = max(.02, q + tn('lvl_' + k, 0) * math.sqrt(var(q, k)))
-                        log.setdefault(f'{i}|{g}', {})[k] = [round(q, 3), round(raw[k][0], 3), round(s[j], 3), round((cb.get(i, {}).get(str(S['wk'] + 1)) or [0] * 8)[j] or 0, 3), {b: round(x[0], 2) for b, x in mk[k].items()}, round(z[j], 3)]
+                        log.setdefault(f'{i}|{g}', {})[k] = [round(q, 3), round(raw[k][0], 3), round(s[j], 3), round((cb.get(i, {}).get(str(S['wk'] + 1)) or [0] * 8)[j] or 0, 3), {b: round(x[0], 2) for b, x in mk[k].items()}, round(z[j], 3)] + lx.get((i, g), {}).get(k, [])
                         if z[j] > .15 and k != 'dd':
                             ra.setdefault(j, q / z[j])
                         z[j] = q
@@ -1131,7 +1166,7 @@ def seed():
 
 def weigh(GR):
     y = GR.get('ls') or [0., 0.]
-    GR['w'] = {'m': round(max(.6, min(1., (WM * 60 + y[1]) / (60 + y[0]))), 3), 'cbs': .2}
+    GR['w'] = {'m': round(max(.6, min(1., (WM * 60 + y[1]) / (60 + y[0]))), 3), 'cbs': .2, 'lu': {k: round(max(0., min(.6, (w * 14 + (GR.get('lu') or {}).get(k, [0, 0])[1]) / (14 + (GR.get('lu') or {}).get(k, [0, 0])[0]))), 3) for k, w in LUW.items()}}
 
 
 def grade():
@@ -1156,7 +1191,7 @@ def grade():
     for key in todo:
         s = st.get(key)
         if s and s.get('sp'):
-            for k, (q, m, sl, c, bk, *_) in A[key].items():
+            for k, (q, m, sl, c, bk, *z) in A[key].items():
                 a = s.get(k, 0) or 0
                 sd2 = max(.3, PHI.get(k, (1, 0))[0] * m + PHI.get(k, (1, 0))[1] * m * m)
                 e = GR['k'].setdefault(k, [0] * 6)
@@ -1168,6 +1203,9 @@ def grade():
                 # best mix of books and Sleeper: least squares, started at 85 / 15 with the weight of 2,000 lines
                 y = GR.setdefault('ls', [0., 0.]); d = m - sl
                 y[0] += d * d / sd2; y[1] += d * (a - sl) / sd2
+                if len(z) > 2 and k in LUW:   # did Lineups.com's number bring ours closer?
+                    x = GR.setdefault('lu', {}).setdefault(k, [0., 0., 0]); d = z[1] - z[2]
+                    x[0] += d * d / sd2; x[1] += d * (a - z[2]) / sd2; x[2] += 1
                 n += 1
         del A[key]
     if n:
@@ -1319,6 +1357,7 @@ def run(full):
         a = ex.submit(tryit, 'inj.json', lambda: injuries(now, S), I) if f('inj.json') > 40 else None
         b = ex.submit(tryit, 'cbs.json', lambda: cbs(S['wk']), C) if f('cbs.json') > 3000 else None
         c = ex.submit(tryit, 'kalshi.json', lambda: kalshi([*KS, *KX]), K) if on or f('kalshi.json') > 100 else None
+        ex.submit(tryit, 'lu.json', lineups_com, None) if f('lu.json') > 1500 else None
         d = ex.submit(tryit, 'sl.json', sleeper_lines, None) if f('sl.json') > 25 else None
         if f('cal.json') > 80000:
             tryit('cal.json', lambda: calibrate(S), None)
@@ -1358,7 +1397,7 @@ def run(full):
         fails.append('grade: ' + type(e).__name__)
     src = sorted(used, key=lambda b: -used[b])
     gb = sorted({b for D in B.values() for m in ('spread', 'total') for r in D['mk'].get(m, []) for x in r[3] for b in [D['books'].get(x, x)] if b != 'BettingPros Consensus'} - set(src))
-    J = {'at': int(time.time()), 'wk': S['wk'], 'src': {'books': src, 'lines': gb, 'proj': ['Sleeper'] + (['CBS Sports'] if C else []), 'inj': I.get('ok', []) + ['Sleeper'],
+    J = {'at': int(time.time()), 'wk': S['wk'], 'src': {'books': src, 'lines': gb, 'proj': ['Sleeper'] + (['CBS Sports'] if C else []) + (['Lineups.com'] if load('lu.json').get('at', 0) > time.time() - 8 * 3600 else []), 'inj': I.get('ok', []) + ['Sleeper'],
         'more': [n for n, q in (('VSiN', 'vsin.json'), ('ScoresAndOdds', 'splits.json')) if f(q) < 7200 and load(q).get('read', 1)]}, 'stats': STATS, 'P': P, 'G': G, 'gs': S.get('_gs', {}), 'tune': {k: v for k, v in TN.items() if re.match(r'match|lv_|lk|pp_', k)}, 'w': (GR or {}).get('w')}
     z = load('seats.json')
     if PZ and time.time() - z.get('at', 0) < 60:
@@ -1366,6 +1405,8 @@ def run(full):
     old = load('nba.json')
     save('nba.json', J)
     same = {k: v for k, v in old.items() if k != 'at'} == {k: v for k, v in json.loads(json.dumps(J)).items() if k != 'at'}
+    if load('lu.json').get('err') and f('lu.json') < 30:
+        print('Lineups.com:', load('lu.json')['err'])
     print(f"on: {len(on)} | {'full' if full else 'quick'} {time.time() - t0:.0f} s | {len(P)} players, {sum('l' in p for p in P.values())} with lines, {len(src)} + {len(gb)} books, {sum('i' in p for p in P.values())} on the injury report, {sum('lv' in p for p in P.values())} live | graded {n}" + (' | FAILED ' + '; '.join(fails) if fails else ''))
     print('same' if same else 'new')
     return 0

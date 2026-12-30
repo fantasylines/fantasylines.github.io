@@ -897,8 +897,8 @@ def chance(S, I, i, g, mk=None):
             p = min(p, .03 if k != 'q' or n else p)
         elif n and k in ('', 'sat', 'o', 'weeks'):
             p, ret = (p + min(.8, .5 + .1 * (dt.date.fromisoformat(d) - dt.date.fromisoformat(back)).days)) / 2, True
-    if max((len(v) for v in (mk or {}).values()), default=0) >= 4 and (n == 0 or not back or d >= back):
-        p = max(p, (.85 if p >= .5 else .7 if p > .1 else .4) if n == 0 else p)   # 94 in 100 players with five books' lines at the tip played
+    if n == 0 and k in ('sat', 'bench') and max((len(v) for v in (mk or {}).values()), default=0) >= 3:
+        p = max(p, .65)   # 45 men who had sat and whom no report explains: with a line up 64 in 100 played, without one 37. For the questionable (391) and the doubtful (13) a line says nothing, books put it up anyway
     if n:
         p = min(.95, p * 1.03)   # the app counts on .95 from a healthy man's later games where it is .92, so everybody else's go up as much
     return round(max(0, min(.99, p)), 2), why, src

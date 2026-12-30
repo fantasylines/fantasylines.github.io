@@ -77,7 +77,7 @@ def outlook(rows, now, tips, last=0, sat=0, off=None):
         elif f == 'a' or k or not sat:
             k = 'o' if k == 'o' and fresh and now - N[-1][3] < 2700 else 'exit' if k == 'exit' and f == 'clear' and h > 14 else 'a' if f == 'a' or k or back else ''
         else:   # not on the list, nobody writes about him, and still he sat: half of those play
-            return [.55] + [.68] * (len(tips) - 1), 'bench'
+            return [.5] + [.68] * (len(tips) - 1), 'bench'
         if k in ('a', '') and f in ('a', 'clear'):
             return [.99 if h < 1.5 else .98 if h < 5 else .97] + list((LATER['a' if k else ''] * 2)[:len(tips) - 1]), k
     if back and k not in ('a', 'p', 'q', 'd'):
